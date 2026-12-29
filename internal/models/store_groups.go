@@ -29,6 +29,26 @@ func (s *Store) AddGroupMember(ctx context.Context, groupID, userID int64) error
 	return err
 }
 
+// UpdateGroup changes a group's name and patient.
+func (s *Store) UpdateGroup(ctx context.Context, orgID, id int64, name string, patientID *int64) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE groups SET name = $3, patient_id = $4 WHERE id = $1 AND org_id = $2`,
+		id, orgID, name, patientID)
+	return err
+}
+
+// RemoveGroupMember unlinks a user from a group in the given org.
+func (s *Store) RemoveGroupMember(ctx context.Context, orgID, groupID, userID int64) error {
+	tag, err := s.pool.Exec(ctx,
+		`DELETE FROM group_members gm USING groups g
+		 WHERE g.id = gm.group_id AND g.org_id = $1 AND gm.group_id = $2 AND gm.user_id = $3`,
+		orgID, groupID, userID)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
 // GroupByID returns a single group scoped to an org.
 func (s *Store) GroupByID(ctx context.Context, orgID, id int64) (*Group, error) {
 	g := &Group{}

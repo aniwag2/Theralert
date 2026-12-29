@@ -90,6 +90,8 @@ func main() {
 		sr.Use(auth.RequireRole("admin", "staff"))
 		sr.Get("/groups", h.Groups)
 		sr.Post("/groups", h.CreateGroup)
+		sr.Post("/groups/update", h.UpdateGroup)
+		sr.Post("/groups/members/remove", h.RemoveMember)
 		sr.Post("/groups/delete", h.DeleteGroup)
 		sr.Post("/events", h.CreateEvent)
 		sr.Post("/events/delete", h.DeleteEvent)

@@ -33,6 +33,9 @@ type Group struct {
 	CreatedAt   time.Time
 }
 
+// HasPatient reports whether the given user is the group's patient.
+func (g Group) HasPatient(userID int64) bool { return g.PatientID != nil && *g.PatientID == userID }
+
 type Event struct {
 	ID          int64
 	OrgID       int64
