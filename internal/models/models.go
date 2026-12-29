@@ -53,6 +53,7 @@ type Notification struct {
 	UserID    int64
 	EventID   *int64
 	Message   string
+	Details   string // optional free text shown under the message
 	ReadAt    *time.Time
 	CreatedAt time.Time
 }

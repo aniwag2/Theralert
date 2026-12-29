@@ -52,12 +52,18 @@
       function bumpBell() {
         if (window.htmx) htmx.ajax('GET', '/notifications/count', { target: '#bell-badge', swap: 'innerHTML' });
       }
-      function toast(text) {
+      function toast(n) {
         var wrap = document.getElementById('toasts');
         if (!wrap) return;
         var el = document.createElement('div');
         el.className = 'rounded-lg bg-gray-900 text-white text-sm px-4 py-3 shadow-lg max-w-xs animate-pulse';
-        el.textContent = text;
+        el.textContent = n.message;
+        if (n.details) {
+          var d = document.createElement('div');
+          d.className = 'mt-1 text-gray-300 whitespace-pre-line break-words';
+          d.textContent = n.details.length > 200 ? n.details.slice(0, 200) + '…' : n.details;
+          el.appendChild(d);
+        }
         wrap.appendChild(el);
         setTimeout(function () { el.classList.remove('animate-pulse'); }, 1000);
         setTimeout(function () { el.remove(); }, 8000);
@@ -65,7 +71,7 @@
       if (window.EventSource) {
         try {
           var es = new EventSource('/sse');
-          es.addEventListener('notify', function (e) { toast(e.data); bumpBell(); });
+          es.addEventListener('notify', function (e) { toast(JSON.parse(e.data)); bumpBell(); });
         } catch (err) { /* ignore */ }
       }
     })();

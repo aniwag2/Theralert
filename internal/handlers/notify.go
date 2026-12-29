@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"html"
 	"strings"
@@ -46,6 +47,9 @@ func (h *Handlers) notifyGroup(ctx context.Context, e *models.Event, g *models.G
 	// Single-line message for in-app + SSE.
 	msg := fmt.Sprintf("%s: %s — %s%s", label, e.Title, when, repeat)
 
+	details := strings.TrimSpace(e.Description)
+	payload := livePayload(msg, details)
+
 	subject := fmt.Sprintf("Theralert: %s for %s", label, groupName(g))
 	body := buildEmailHTML(label, e, g, when, repeat)
 
@@ -56,9 +60,9 @@ func (h *Handlers) notifyGroup(ctx context.Context, e *models.Event, g *models.G
 		}
 		eventID := e.ID
 		// Persist the in-app notification.
-		_, _ = h.Store.CreateNotification(ctx, e.OrgID, rcpt.ID, &eventID, msg)
+		_, _ = h.Store.CreateNotification(ctx, e.OrgID, rcpt.ID, &eventID, msg, details)
 		// Live push to any open browser sessions.
-		h.Hub.Notify(rcpt.ID, "notify", msg)
+		h.Hub.Notify(rcpt.ID, "notify", payload)
 		// Email (async; uses a detached context implicitly via net/smtp).
 		if h.Email != nil && h.Email.Enabled() {
 			to := rcpt.Email
@@ -67,6 +71,13 @@ func (h *Handlers) notifyGroup(ctx context.Context, e *models.Event, g *models.G
 			}()
 		}
 	}
+}
+
+// livePayload encodes a live notification for the browser. JSON keeps it on one
+// line, which SSE requires even when the details contain line breaks.
+func livePayload(message, details string) string {
+	b, _ := json.Marshal(map[string]string{"message": message, "details": details})
+	return string(b)
 }
 
 func groupName(g *models.Group) string {
