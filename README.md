@@ -40,7 +40,7 @@ Copy `.env.example` to `.env` and fill in the values:
 | `LOGOUT_URL`    | no       | Where the logout button redirects (default `https://theralert.aniwaghray.com`). |
 | `SECURE_COOKIES`| no       | `true` when served over HTTPS (default `false`). |
 | `TZ`            | no       | IANA timezone for clock/calendar/email, e.g. `America/New_York` (default UTC). |
-| `ALLOWED_CIDRS` | no       | Comma-separated CIDRs/IPs allowed to register. Empty = allow all. |
+| `ALLOWED_CIDRS` | no       | Comma-separated CIDRs/IPs allowed to register. Empty = allow all. Visitor IPs come from Cloudflare's `CF-Connecting-IP` header. |
 | `SMTP_HOST`/`SMTP_PORT`/`SMTP_USER`/`SMTP_PASS`/`MAIL_FROM` | no | SMTP settings. If `SMTP_HOST` is empty, email is skipped (in-app notifications still work). |
 | `DB_NAME`/`DB_USER`/`DB_PASSWORD` | Docker only | Used by Docker Compose to provision Postgres. |
 
@@ -54,9 +54,13 @@ cp .env.example .env       # set SESSION_SECRET, DB_PASSWORD, BASE_URL, TZ, SMTP
 docker compose up -d --build
 ```
 
-This starts the app on port `3002` and a PostgreSQL container. The app runs
-database migrations automatically on startup. Put it behind a reverse proxy
-(Cloudflare Tunnel, Caddy, nginx, …) for HTTPS and a custom domain.
+This starts the app on `127.0.0.1:3002` and a PostgreSQL container. The app runs
+database migrations automatically on startup. Run `cloudflared` on the same host
+and point the tunnel at `http://localhost:3002` for HTTPS and a custom domain.
+
+The port is only reachable from the host itself. Behind a different proxy (Caddy,
+nginx, …), `ALLOWED_CIDRS` needs a change to `clientIP` first: it reads the visitor's
+IP from Cloudflare's header.
 
 ## Running locally (development)
 

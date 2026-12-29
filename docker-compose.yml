@@ -3,7 +3,8 @@ services:
     build: .
     container_name: theralert
     ports:
-      - "3002:3002"
+      # Loopback only: cloudflared on this host is the sole way in.
+      - "127.0.0.1:3002:3002"
     environment:
       ADDR: ":3002"
       TZ: ${TZ:-UTC}

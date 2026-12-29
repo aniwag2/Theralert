@@ -49,19 +49,22 @@ func validPassword(pw string) bool {
 	return len(pw) >= 8 && passwordRe.MatchString(pw) && specialRe.MatchString(pw)
 }
 
-// clientIP extracts the best-effort client IP, honoring X-Forwarded-For.
+// clientIP returns the visitor's IP. Cloudflare sets CF-Connecting-IP itself, so
+// it is trusted, but only when the connection comes from a loopback or private
+// address (the tunnel). X-Forwarded-For is ignored: visitors can prepend to it.
 func clientIP(r *http.Request) net.IP {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		first := strings.TrimSpace(strings.Split(xff, ",")[0])
-		if ip := net.ParseIP(first); ip != nil {
-			return ip
-		}
-	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	return net.ParseIP(host)
+	peer := net.ParseIP(host)
+	if peer == nil {
+		return nil
+	}
+	if cf := r.Header.Get("CF-Connecting-IP"); cf != "" && (peer.IsLoopback() || peer.IsPrivate()) {
+		return net.ParseIP(strings.TrimSpace(cf))
+	}
+	return peer
 }
 
 // --- Root / clock ---
