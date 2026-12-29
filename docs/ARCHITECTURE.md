@@ -1190,7 +1190,7 @@ Templates are parsed once at startup and are safe for concurrent execution. Maps
 
 - Twelve-factor style: all configuration comes from environment variables (Appendix B). A local `.env` file is supported for development.
 - The process refuses to start without `SESSION_SECRET` and `DATABASE_URL`, or with an invalid `TZ` or `ALLOWED_CIDRS` entry.
-- In Docker, Compose interpolates `.env` into an explicit `environment:` list. **Only variables listed there reach the container**; `SIGNUP_OPEN` is currently missing from that list (D-1).
+- In Docker, Compose interpolates `.env` into an explicit `environment:` list. **Only variables listed there reach the container**, so a new setting must be added there too.
 
 ### 8.16 Logging and observability
 
@@ -1323,7 +1323,7 @@ Each decision record states the context, the decision, the alternatives consider
 ### ADR-018 — Self-serve organization signup behind a feature flag
 
 - **Decision:** Public `/signup` creates an organization and its first admin when `SIGNUP_OPEN=true` (default). It is not subject to the patient/family IP allowlist.
-- **Consequences:** + facilities onboard themselves from anywhere; the flag is the future hook for billing. − open signup allows spam organizations; **in Docker the flag currently cannot be turned off** because Compose does not pass it through (D-1).
+- **Consequences:** + facilities onboard themselves from anywhere; the flag is the future hook for billing. − open signup allows spam organizations; set `SIGNUP_OPEN=false` to stop them.
 
 ### ADR-019 — IP allowlist for patient/family registration
 
@@ -1451,7 +1451,7 @@ flowchart LR
 | T14 | Information disclosure | Clinical data entered in free text. | Schema has no medical fields. | Compliance risk (R-07). |
 | T15 | Denial of service | Slowloris / slow headers. | `ReadHeaderTimeout: 10s`. | Low-Medium — no read/write/idle timeouts or body size limits. |
 | T16 | Denial of service | Many SSE connections or many polling tabs. | Go scales goroutines cheaply. | Medium — no per-user connection cap; clock polling hits the DB every second per tab (TD-02). |
-| T17 | Denial of service | Signup spam creating many organizations. | `SIGNUP_OPEN` flag. | Medium — flag not effective in Docker (D-1); no CAPTCHA/rate limit. |
+| T17 | Denial of service | Signup spam creating many organizations. | `SIGNUP_OPEN` flag. | Medium — open by default; no CAPTCHA/rate limit. |
 | T18 | Elevation of privilege | Patient/family reaching staff routes. | `RequireRole` middleware. | Low (verified 403). |
 | T19 | Elevation of privilege | Staff reaching admin routes or self-promoting. | `RequireRole(admin)`; role change admin-only. | Low (verified 403). |
 | T20 | Elevation of privilege | Clickjacking one-click admin actions (Make admin / Demote). | none | Low-Medium — no `X-Frame-Options` / `frame-ancestors` (S-11). |
@@ -1496,7 +1496,7 @@ flowchart LR
 
 | ID | Defect | Impact | Fix |
 |---|---|---|---|
-| D-1 | `docker-compose.yml` does not pass `SIGNUP_OPEN` to the container, and `.env` is not copied into the image. | Self-serve signup cannot be closed in Docker deployments. | Add `SIGNUP_OPEN: ${SIGNUP_OPEN:-true}` to the `theralert` service environment. |
+| D-1 | **Fixed.** `docker-compose.yml` did not pass `SIGNUP_OPEN` to the container. | Self-serve signup could not be closed in Docker deployments. | `SIGNUP_OPEN: ${SIGNUP_OPEN:-true}` is now in the `theralert` service environment. |
 | D-2 | `Calendar` handler does not read `flash`/`error` query parameters although `calendar.html` renders them. | No confirmation after adding/deleting events; validation errors ("Title is required.", "Invalid date/time.") are invisible. | Read both parameters in `Calendar` like the other pages do. |
 | D-3 | Session codec max-age (30 days) differs from cookie max-age (7 days). | Copied cookies stay valid longer than intended. | Call `store.MaxAge(...)` after setting options. |
 
@@ -1529,7 +1529,7 @@ flowchart LR
 | R-06 | Email silently not delivered. | Medium | Medium | Outbox table with retries and status; transactional email provider. |
 | R-07 | Staff record clinical details in free text (HIPAA-type exposure). | Medium | High | Policy, UI hint, training, retention limits. |
 | R-08 | Facilities in different timezones on one deployment see wrong local times. | Medium (with self-serve signup) | Medium | Per-organization timezone column used by `tfmt`, clock and email. |
-| R-09 | Spam organizations via open signup. | Medium | Low-Medium | Fix D-1; CAPTCHA; email verification; billing gate. |
+| R-09 | Spam organizations via open signup. | Medium | Low-Medium | `SIGNUP_OPEN=false`; CAPTCHA; email verification; billing gate. |
 | R-10 | Notification expectation gap: users expect reminders when events happen, but notifications are sent only at creation. | High | Medium | Reminder scheduler (see roadmap). |
 | R-11 | Single maintainer (bus factor 1). | — | High | This document, tests, runbook. |
 
@@ -1537,7 +1537,7 @@ flowchart LR
 
 **Now — correctness and security hardening**
 
-1. Fix D-1 (Compose `SIGNUP_OPEN`), D-2 (calendar flash/error) and D-3 (session max-age).
+1. ~~Fix D-1 (Compose `SIGNUP_OPEN`)~~ (done), D-2 (calendar flash/error) and D-3 (session max-age).
 2. ~~Trusted-proxy client IP handling (S-01); stop publishing 3002 publicly.~~ Done.
 3. CSRF tokens (S-02), login/signup rate limiting (S-03), security headers (S-11).
 4. Sanitize email headers (S-04).
@@ -1604,7 +1604,7 @@ Then open the site. On an empty database `/login` redirects to `/setup`; create 
 | Stop everything | `docker compose down` (keeps data). **Never** add `-v` unless you intend to erase the database. |
 | Open a SQL shell | `docker exec -it theralert-db psql -U <DB_USER> -d <DB_NAME>` |
 | Check health | `docker compose ps` (db shows `healthy`); `curl -I https://<host>/login` should return 200 or 303. |
-| Close self-serve signup | Set `SIGNUP_OPEN=false` **and** add it to the Compose environment (D-1), then `docker compose up -d`. |
+| Close self-serve signup | Set `SIGNUP_OPEN=false` in `.env`, then `docker compose up -d`. |
 | Restrict registration networks | Set `ALLOWED_CIDRS=203.0.113.0/24,198.51.100.42`; visitor IPs come from Cloudflare's `CF-Connecting-IP`. |
 | Tune pool size | Append `&pool_max_conns=20` to the database URL. |
 
@@ -1642,7 +1642,7 @@ Recommendations: run the backup daily via cron, copy dumps off the host, keep at
 | Registration says "not permitted from your network" | `ALLOWED_CIDRS` excludes the client IP, or the proxy's forwarded IP differs from expectations. | Check the IP the app sees; adjust CIDRs. |
 | "You are the only admin" when deleting an account | Last-admin guard. | Promote another admin first, or delete the organization. |
 | `/setup` redirects to `/login` | An organization already exists. | Use `/signup` for additional facilities. |
-| Cannot close signups in Docker | D-1. | Add `SIGNUP_OPEN` to the Compose environment. |
+| Cannot close signups in Docker | `docker-compose.yml` predates the D-1 fix, or the container was not recreated. | `git pull`, then `docker compose up -d`. |
 | `bind: address already in use` on 3002 (local) | Previous `go run` process still running (on Windows the process is the temporary build binary). | Find the PID listening on 3002 and terminate it. |
 
 ### 13.7 Local development
@@ -1744,7 +1744,7 @@ make css-watch      # optional: recompile CSS on template changes
 | `DATABASE_URL` | — | **yes** | yes (built from `DB_*`) | Postgres connection string; supports pgx options like `pool_max_conns`. |
 | `SESSION_SECRET` | — | **yes** | yes | HMAC key for session cookies. |
 | `SECURE_COOKIES` | `false` | no | yes (default `true`) | Adds `Secure` to the session cookie. |
-| `SIGNUP_OPEN` | `true` | no | **no (D-1)** | Enables `/signup`. |
+| `SIGNUP_OPEN` | `true` | no | yes | Enables `/signup`. |
 | `TZ` | process local zone | no | yes (default `UTC`) | Display timezone (IANA). |
 | `ALLOWED_CIDRS` | empty (allow all) | no | yes | Comma-separated CIDRs/IPs allowed to use `/register`. |
 | `SMTP_HOST` | empty (email disabled) | no | yes | SMTP server host. |
