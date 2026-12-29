@@ -613,7 +613,7 @@ sequenceDiagram
     participant A as Theralert
     participant DB as PostgreSQL
     F->>A: POST /register (org, name, email, role, password)
-    A->>A: clientIP = first X-Forwarded-For entry, else RemoteAddr
+    A->>A: clientIP = CF-Connecting-IP if the peer is loopback/private, else RemoteAddr
     alt ALLOWED_CIDRS set and IP not in any range
         A-->>F: 403 "Registration is not permitted from your network"
     else allowed
@@ -796,7 +796,7 @@ flowchart TB
             db[("container: theralert-db<br/>postgres:16-alpine :5432<br/>healthcheck pg_isready every 5 s<br/>restart: unless-stopped")]
         end
         vol[["volume: theralert_db_data<br/>/var/lib/postgresql/data"]]
-        port["host port 3002 → container 3002"]
+        port["host 127.0.0.1:3002 → container 3002"]
     end
     smtp["SMTP provider :587"]
     internet --> cf --> port --> app
@@ -807,7 +807,7 @@ flowchart TB
 
 | Element | Configuration |
 |---|---|
-| `theralert` service | `build: .`, `container_name: theralert`, ports `3002:3002`, environment from `.env` interpolation (see Appendix B), `depends_on: db (service_healthy)`, `restart: unless-stopped`. |
+| `theralert` service | `build: .`, `container_name: theralert`, ports `127.0.0.1:3002:3002`, environment from `.env` interpolation (see Appendix B), `depends_on: db (service_healthy)`, `restart: unless-stopped`. |
 | `db` service | `postgres:16-alpine`, `POSTGRES_DB/USER/PASSWORD` from `.env`, volume `theralert_db_data`, health check `pg_isready -U $DB_USER -d $DB_NAME` (interval 5 s, timeout 5 s, 10 retries), `restart: unless-stopped`. |
 | Database URL | Built by Compose: `postgres://${DB_USER}:${DB_PASSWORD}@db:5432/${DB_NAME}?sslmode=disable`. |
 | TLS | Terminated at the proxy. Set `SECURE_COOKIES=true` (Compose default) so the session cookie is only sent over HTTPS. |
@@ -845,11 +845,11 @@ There is no separate staging environment.
 
 | Port | Bound by | Exposure | Purpose |
 |---|---|---|---|
-| 3002/tcp | `theralert` container, published on the host | Should be reachable only by the reverse proxy | HTTP application traffic. |
+| 3002/tcp | `theralert` container, published on the host's loopback interface | Reachable only from the host (`cloudflared`) | HTTP application traffic. |
 | 5432/tcp | `theralert-db` container | Internal Compose network only (not published) | PostgreSQL. |
 | 587/tcp (egress) | `theralert` container | Outbound to SMTP provider | Email. |
 
-Publishing 3002 on all host interfaces means the app is also reachable without the proxy if the host firewall allows it (see S-09).
+3002 is bound to `127.0.0.1`, so the app cannot be reached from the network without going through the tunnel.
 
 ### 7.5 Persistence
 
@@ -1328,7 +1328,7 @@ Each decision record states the context, the decision, the alternatives consider
 ### ADR-019 — IP allowlist for patient/family registration
 
 - **Decision:** Global `ALLOWED_CIDRS`; registration is refused from other networks.
-- **Consequences:** + simple way to ensure accounts are created on-site. − relies on the client IP, which is currently taken from a client-controllable header (S-01); facilities behind CGNAT or with dynamic IPs are hard to describe; the per-organization column exists but is unused.
+- **Consequences:** + simple way to ensure accounts are created on-site. − relies on the client IP, which is taken from Cloudflare's `CF-Connecting-IP`, so another proxy needs a code change (S-01, fixed); facilities behind CGNAT or with dynamic IPs are hard to describe; the per-organization column exists but is unused.
 
 ### ADR-020 — Mute preferences as scoped rows
 
@@ -1426,8 +1426,7 @@ flowchart LR
         sm["SMTP provider"]
     end
     br -->|"B1: HTTPS, cookies, form input"| px
-    px -->|"B2: HTTP + X-Forwarded-For"| ap
-    br -.->|"B2b: direct :3002 if host port is reachable"| ap
+    px -->|"B2: HTTP + CF-Connecting-IP"| ap
     ap -->|"B3: SQL, sslmode=disable"| pg
     ap -->|"B4: SMTP + STARTTLS"| sm
 ```
@@ -1442,7 +1441,7 @@ flowchart LR
 | T4 | Tampering | SQL injection. | Parameterized queries everywhere. | Low. |
 | T5 | Tampering | Cross-site request forgery. | All mutations are POST; `SameSite=Lax`. | **Medium** — no CSRF tokens; sibling subdomains of `aniwaghray.com` are "same-site" and are not blocked by SameSite (S-02). |
 | T6 | Tampering | Cross-tenant modification by forging ids. | `org_id` in destructive SQL, org checks on referenced users. | Low. |
-| T7 | Tampering | Bypassing the registration network gate. | CIDR allowlist. | **High for that control** — first `X-Forwarded-For` value is client-supplied (S-01). |
+| T7 | Tampering | Bypassing the registration network gate. | CIDR allowlist. | Low — the IP comes from Cloudflare's own header, and the port is loopback-only (S-01, fixed). |
 | T8 | Repudiation | Admin denies changing roles or deleting data. | `created_by` on events only. | Medium — no audit log (TD-06). |
 | T9 | Information disclosure | XSS stealing data or acting as the user. | `html/template` contextual escaping; toasts use `textContent`; `HttpOnly` cookie. | Low; no Content-Security-Policy as defense in depth (S-11). |
 | T10 | Information disclosure | Cross-tenant reads. | Tenant-scoped queries; calendar selects only allowed groups. | Low. |
@@ -1461,7 +1460,7 @@ flowchart LR
 
 | ID | Finding | Severity | Recommendation |
 |---|---|---|---|
-| S-01 | `clientIP` trusts the **first** `X-Forwarded-For` value, which the client controls; a remote user can claim an allowed IP and bypass `ALLOWED_CIDRS`. | High (for the allowlist) | Trust forwarding headers only from known proxies (`TRUSTED_PROXIES`), use the proxy's own header (e.g. `CF-Connecting-IP`) or the right-most untrusted hop, and do not publish port 3002 publicly. |
+| S-01 | **Fixed.** `clientIP` trusted the first `X-Forwarded-For` value, which the client controls, so `ALLOWED_CIDRS` could be bypassed. | — | Now reads `CF-Connecting-IP`, only from loopback/private peers; port 3002 is bound to `127.0.0.1`. |
 | S-02 | No anti-CSRF tokens; protection relies on `SameSite=Lax`, which does not cover same-site subdomains. | Medium | Add token-based CSRF middleware (e.g. `gorilla/csrf` or `justinas/nosurf`) to every form. |
 | S-03 | No rate limiting or lockout on `/login`, `/register`, `/signup`. | Medium | Per-IP and per-account throttling; temporary lockout; optional CAPTCHA on signup. |
 | S-04 | Patient/group names are placed in the email `Subject` without removing CR/LF; a crafted name can inject headers (e.g. `Bcc:`). | Medium-Low | Reject control characters in names server-side; encode the subject with `mime.QEncoding`. |
@@ -1469,7 +1468,7 @@ flowchart LR
 | S-06 | Session cookie is signed but not encrypted. | Low | Provide a block key to `NewCookieStore` to encrypt as well. |
 | S-07 | `?flash=` / `?error=` text is displayed verbatim (escaped) from the URL, enabling convincing fake messages in phishing links. | Low | Use message codes or session-stored flashes. |
 | S-08 | `SECURE_COOKIES` defaults to `false` in the binary (Compose defaults to `true`). | Low | Default to `true` and opt out for local HTTP only. |
-| S-09 | Container runs as root; app port 3002 is published on all host interfaces. | Low | Add a non-root `USER`; bind to `127.0.0.1:3002:3002` or rely on the tunnel only. |
+| S-09 | Container runs as root. | Low | Add a non-root `USER`. (Port 3002 is now bound to `127.0.0.1`.) |
 | S-10 | Free-text event fields can capture health information. | Compliance | Staff guidance, UI hint, optional field length limits, retention policy. |
 | S-11 | No CSP, `X-Frame-Options`, `Referrer-Policy`, `X-Content-Type-Options` or HSTS headers. | Low-Medium | Add a security-headers middleware. |
 | S-12 | Registration, signup and staff creation reveal whether an email exists. | Low | Generic responses with email-based confirmation flow. |
@@ -1522,7 +1521,7 @@ flowchart LR
 
 | ID | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|---|
-| R-01 | Registration allowlist bypass (S-01). | Medium | Medium | Fix forwarded-header trust; restrict port exposure. |
+| R-01 | Registration allowlist bypass (S-01). | Low | Medium | Fixed; re-check `clientIP` if the proxy changes from Cloudflare. |
 | R-02 | Brute-force account takeover (S-03). | Medium | High | Rate limiting, lockout, stronger password policy or passkeys. |
 | R-03 | `SESSION_SECRET` leak. | Low | Critical | Store outside the repo; rotate on suspicion (logs everyone out). |
 | R-04 | Data loss (volume deleted, disk failure). | Low | Critical | Scheduled `pg_dump` backups off-host; restore drills (§13.5). |
@@ -1539,7 +1538,7 @@ flowchart LR
 **Now — correctness and security hardening**
 
 1. Fix D-1 (Compose `SIGNUP_OPEN`), D-2 (calendar flash/error) and D-3 (session max-age).
-2. Trusted-proxy client IP handling (S-01); stop publishing 3002 publicly.
+2. ~~Trusted-proxy client IP handling (S-01); stop publishing 3002 publicly.~~ Done.
 3. CSRF tokens (S-02), login/signup rate limiting (S-03), security headers (S-11).
 4. Sanitize email headers (S-04).
 5. SSE heartbeat comment every ~25 s to keep streams alive through proxies.
@@ -1567,7 +1566,7 @@ flowchart LR
 ### 13.1 Prerequisites
 
 - Linux host with Docker Engine and Docker Compose v2.
-- A reverse proxy or tunnel that terminates TLS for the public hostname and forwards to port 3002. For SSE, response buffering must be disabled for `/sse`.
+- `cloudflared` on the same host, with the tunnel for the public hostname pointing at `http://localhost:3002`. Another proxy needs a change to `clientIP` (S-01). For SSE, response buffering must be disabled for `/sse`.
 - An SMTP account (optional), e.g. Gmail with an app password.
 
 ### 13.2 First deployment
@@ -1606,7 +1605,7 @@ Then open the site. On an empty database `/login` redirects to `/setup`; create 
 | Open a SQL shell | `docker exec -it theralert-db psql -U <DB_USER> -d <DB_NAME>` |
 | Check health | `docker compose ps` (db shows `healthy`); `curl -I https://<host>/login` should return 200 or 303. |
 | Close self-serve signup | Set `SIGNUP_OPEN=false` **and** add it to the Compose environment (D-1), then `docker compose up -d`. |
-| Restrict registration networks | Set `ALLOWED_CIDRS=203.0.113.0/24,198.51.100.42`; ensure the proxy sets a trustworthy client IP (S-01). |
+| Restrict registration networks | Set `ALLOWED_CIDRS=203.0.113.0/24,198.51.100.42`; visitor IPs come from Cloudflare's `CF-Connecting-IP`. |
 | Tune pool size | Append `&pool_max_conns=20` to the database URL. |
 
 ### 13.4 Secret rotation
