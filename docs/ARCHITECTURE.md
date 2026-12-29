@@ -1792,7 +1792,7 @@ make css-watch      # optional: recompile CSS on template changes
 | Component | Version | Purpose | License |
 |---|---|---|---|
 | Go toolchain and standard library | 1.25.6 | Language, `net/http`, `html/template`, `net/smtp`, `embed` | BSD-3-Clause |
-| `github.com/go-chi/chi/v5` | v5.3.0 | Router and middleware | MIT |
+| `github.com/go-chi/chi/v5` | v5.4.0 | Router and middleware | MIT |
 | `github.com/jackc/pgx/v5` | v5.10.0 | PostgreSQL driver and pool | MIT |
 | `github.com/gorilla/sessions` | v1.4.0 | Cookie sessions | BSD-3-Clause |
 | `github.com/gorilla/securecookie` | v1.1.2 (indirect) | Cookie signing | BSD-3-Clause |
