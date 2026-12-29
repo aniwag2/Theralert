@@ -27,6 +27,12 @@ type dayCell struct {
 func (h *Handlers) Calendar(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFrom(r.Context())
 	data := h.view(r)
+	if msg := r.URL.Query().Get("flash"); msg != "" {
+		data["Flash"] = msg
+	}
+	if msg := r.URL.Query().Get("error"); msg != "" {
+		data["Error"] = msg
+	}
 
 	// Resolve which groups this user may view.
 	var groups []models.Group
