@@ -23,7 +23,8 @@ func (h *Handlers) Requests(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFrom(r.Context())
 	data := h.view(r)
 	if u.Role == "admin" {
-		data["Pending"], _ = h.Store.PendingRequests(r.Context(), u.OrgID)
+		pending, _ := h.Store.PendingRequests(r.Context(), u.OrgID)
+		data["Pending"] = groupPending(pending)
 		data["Decided"], _ = h.Store.DecidedRequests(r.Context(), u.OrgID, 30)
 	} else {
 		data["Mine"], _ = h.Store.RequestsByUser(r.Context(), u.ID, 50)
@@ -36,6 +37,45 @@ func (h *Handlers) Requests(w http.ResponseWriter, r *http.Request) {
 		data["Error"] = msg
 	}
 	h.View.Render(w, http.StatusOK, "requests", data)
+}
+
+// pendingGroup is a set of open requests about the same patient.
+type pendingGroup struct {
+	About    string // patient or group name, "" if the request isn't about a group
+	Conflict bool   // different people are asking, so the requests may clash
+	Requests []models.Request
+}
+
+// groupPending puts open requests about the same patient together so an admin
+// sees every side before deciding. Groups are ordered by their oldest request;
+// requests that aren't about a group stay on their own. Nothing is decided or
+// ranked here: that is up to the admin.
+func groupPending(pending []models.Request) []pendingGroup {
+	var out []pendingGroup
+	index := map[string]int{}
+	for _, q := range pending {
+		if q.GroupID == nil {
+			out = append(out, pendingGroup{Requests: []models.Request{q}})
+			continue
+		}
+		// A patient can have more than one group, so match on the patient first.
+		key, about := "group:"+strconv.FormatInt(*q.GroupID, 10), q.GroupName
+		if q.PatientID != nil {
+			key, about = "patient:"+strconv.FormatInt(*q.PatientID, 10), q.PatientName
+		}
+		i, ok := index[key]
+		if !ok {
+			i = len(out)
+			index[key] = i
+			out = append(out, pendingGroup{About: about})
+		}
+		g := &out[i]
+		if len(g.Requests) > 0 && g.Requests[0].UserID != q.UserID {
+			g.Conflict = true
+		}
+		g.Requests = append(g.Requests, q)
+	}
+	return out
 }
 
 // CreateRequest sends a family member's request to the facility's admins.

@@ -83,6 +83,8 @@ type Request struct {
 	CreatedAt     time.Time
 	UserName      string // joined
 	GroupName     string // joined, "" if none
+	PatientID     *int64 // joined, the group's patient
+	PatientName   string // joined, "" if none
 	DecidedByName string // joined, "" if undecided
 }
 

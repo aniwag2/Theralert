@@ -8,10 +8,11 @@ import (
 
 const requestSelect = `SELECT r.id, r.org_id, r.group_id, r.user_id, r.title, r.details, r.status,
 	        r.admin_note, r.decided_at, r.created_at,
-	        u.name, COALESCE(g.name, ''), COALESCE(d.name, '')
+	        u.name, COALESCE(g.name, ''), g.patient_id, COALESCE(p.name, ''), COALESCE(d.name, '')
 	 FROM requests r
 	 JOIN users u ON u.id = r.user_id
 	 LEFT JOIN groups g ON g.id = r.group_id
+	 LEFT JOIN users p ON p.id = g.patient_id
 	 LEFT JOIN users d ON d.id = r.decided_by `
 
 // CreateRequest stores a new pending request.
@@ -68,7 +69,7 @@ func (s *Store) requests(ctx context.Context, where string, args ...any) ([]Requ
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Request, error) {
 		var q Request
 		err := row.Scan(&q.ID, &q.OrgID, &q.GroupID, &q.UserID, &q.Title, &q.Details, &q.Status,
-			&q.AdminNote, &q.DecidedAt, &q.CreatedAt, &q.UserName, &q.GroupName, &q.DecidedByName)
+			&q.AdminNote, &q.DecidedAt, &q.CreatedAt, &q.UserName, &q.GroupName, &q.PatientID, &q.PatientName, &q.DecidedByName)
 		return q, err
 	})
 }
