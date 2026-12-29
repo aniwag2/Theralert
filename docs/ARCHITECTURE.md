@@ -277,8 +277,9 @@ flowchart TB
         subgraph handlers["internal/handlers — HTTP handlers"]
             hOnb["Onboarding & Auth<br/>setup, signup, login,<br/>register, logout"]
             hAdm["Admin<br/>staff, roles, org delete"]
-            hGrp["Groups<br/>create, list, delete"]
-            hCal["Calendar & Events<br/>month grid, create/delete,<br/>recurrence expansion"]
+            hGrp["Groups<br/>create, list, edit, delete"]
+            hCal["Calendar & Events<br/>month grid, create/edit/delete,<br/>recurrence expansion, live refresh"]
+            hReq["Requests<br/>family sends, admin decides,<br/>possible conflicts"]
             hNot["Notifications<br/>feed, badge, mute, fan-out"]
             hPro["Profile & Dashboard<br/>password, delete account"]
             hRt["Clock & SSE endpoints"]
@@ -304,6 +305,7 @@ flowchart TB
     handlers --> auth
     handlers --> store
     handlers --> render
+    hCal --> hub
     hNot --> hub
     hNot --> mail
     hRt --> hub
@@ -558,10 +560,12 @@ flowchart LR
     RT -->|public| H["Handler"]
     RT -->|authenticated tier| RA["RequireAuth<br/>no user → 303 /login"]
     RT -->|staff tier| RA2["RequireAuth → RequireRole(admin, staff)<br/>wrong role → 403"]
+    RT -->|requests tier| RA4["RequireAuth → RequireRole per route<br/>view: admin, family; send: family; decide: admin"]
     RT -->|admin tier| RA3["RequireAuth → RequireRole(admin)"]
     RA --> H
     RA2 --> H
     RA3 --> H
+    RA4 --> H
     H --> V["view(r): User, Org, Unread"]
     H --> S["Store → PostgreSQL"]
     H --> T["Renderer.Render → buffer → response<br/>or 303 redirect (PRG)"]
@@ -788,14 +792,14 @@ flowchart LR
         a1["verify password"] --> a2{"last admin?"}
         a2 -->|yes| a3["409, keep account"]
         a2 -->|no| a4["DELETE FROM users WHERE id"]
-        a4 --> a5["cascade: group_members, notifications, mute_prefs<br/>set NULL: groups.patient_id, groups.staff_id, events.created_by"]
+        a4 --> a5["cascade: group_members, notifications, mute_prefs,<br/>requests they sent<br/>set NULL: groups.patient_id, groups.staff_id,<br/>events.created_by, requests.decided_by"]
         a5 --> a6["expire cookie, 303 → LOGOUT_URL"]
     end
     subgraph org["POST /admin/org/delete"]
         o1["browser confirm() dialog"] --> o2{"confirm == facility code?"}
         o2 -->|no| o3["303 /admin?error=…"]
         o2 -->|yes| o4["DELETE FROM organizations WHERE id"]
-        o4 --> o5["cascade: users, groups, events, notifications,<br/>group_members, mute_prefs"]
+        o4 --> o5["cascade: users, groups, events, notifications,<br/>requests, group_members, mute_prefs"]
         o5 --> o6["expire cookie, 303 → /setup"]
     end
 ```
@@ -1739,7 +1743,7 @@ make css-watch      # optional: recompile CSS on template changes
 | chi | Lightweight Go HTTP router compatible with `net/http`. |
 | Composition root | The single place (`main.go`) where all dependencies are constructed and wired. |
 | CSRF | Cross-site request forgery: tricking a signed-in browser into submitting a request. |
-| Event | A calendar item belonging to a group. |
+| Event | A calendar item belonging to a group, or to the facility calendar. |
 | Facility code | An organization's unique, human-typable identifier (`slug`), used when registering. |
 | Family member | Role for relatives; sees groups they belong to and receives notifications. |
 | Flash message | A one-time success or error message shown after a redirect. |
@@ -1747,7 +1751,7 @@ make css-watch      # optional: recompile CSS on template changes
 | HTMX | Small JavaScript library that issues requests from HTML attributes and swaps returned HTML into the page. |
 | `IsStaffSide` | True for admin and staff roles. |
 | Mute scope | `all`, a category, or `group:<id>`; muting any applicable scope suppresses a notification. |
-| Notification | Per-recipient record created when an event is created; delivered in-app, live and by email. |
+| Notification | Per-recipient record created when an event or request changes; delivered in-app, live and by email. |
 | Occurrence | One rendered instance of an event on a specific day (weekly series produce many). |
 | Organization | A tenant; one facility. |
 | Patient | Role for the resident a group is centred on. |
@@ -1755,6 +1759,7 @@ make css-watch      # optional: recompile CSS on template changes
 | pgx | PostgreSQL driver and connection pool for Go. |
 | PRG | Post/Redirect/Get: answer a POST with a redirect so refresh does not resubmit. |
 | RBAC | Role-based access control. |
+| Request | Something a family member asks the admins for: pending, approved or declined. |
 | SSE | Server-Sent Events: a one-way, long-lived HTTP response streaming `event:`/`data:` frames. |
 | Staff | Role for caregivers; manages groups and events. |
 | Tenant | An isolated customer (organization) sharing the deployment. |
