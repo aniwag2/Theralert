@@ -69,7 +69,6 @@ func (h *Handlers) notifyGroup(ctx context.Context, e *models.Event, g *models.G
 	msg := fmt.Sprintf("%s: %s — %s%s", label, e.Title, when, repeat)
 
 	details := strings.TrimSpace(e.Description)
-	payload := livePayload(msg, details)
 
 	subject := fmt.Sprintf("Theralert: %s for %s", label, groupName(g))
 	body := buildEmailHTML(label, e, g, when, repeat)
@@ -79,21 +78,24 @@ func (h *Handlers) notifyGroup(ctx context.Context, e *models.Event, g *models.G
 		if models.IsMuted(prefs, e.Category, g.ID) {
 			continue
 		}
-		// Persist the in-app notification. A cancelled event's row is already gone.
+		// A cancelled event's row is already gone, so it can't be referenced.
 		eventID := &e.ID
 		if change == eventCancelled {
 			eventID = nil
 		}
-		_, _ = h.Store.CreateNotification(ctx, e.OrgID, rcpt.ID, eventID, msg, details)
-		// Live push to any open browser sessions.
-		h.Hub.Notify(rcpt.ID, "notify", payload)
-		// Email (async; uses a detached context implicitly via net/smtp).
-		if h.Email != nil && h.Email.Enabled() {
-			to := rcpt.Email
-			go func() {
-				_ = h.Email.Send(to, subject, body)
-			}()
-		}
+		h.deliver(ctx, rcpt, eventID, msg, details, subject, body)
+	}
+}
+
+// deliver sends one notification to one user: saved in the app, pushed live to
+// open browsers, and emailed (asynchronously) if SMTP is configured.
+func (h *Handlers) deliver(ctx context.Context, to models.User, eventID *int64, msg, details, subject, body string) {
+	_, _ = h.Store.CreateNotification(ctx, to.OrgID, to.ID, eventID, msg, details)
+	h.Hub.Notify(to.ID, "notify", livePayload(msg, details))
+	if h.Email != nil && h.Email.Enabled() {
+		go func() {
+			_ = h.Email.Send(to.Email, subject, body)
+		}()
 	}
 }
 

@@ -18,6 +18,7 @@
           <a href="/dashboard" class="hover:text-indigo-200">Dashboard</a>
           <a href="/calendar" class="hover:text-indigo-200">Calendar</a>
           {{if .IsStaffSide}}<a href="/groups" class="hover:text-indigo-200">Groups</a>{{end}}
+          {{if or (eq .Role "admin") (eq .Role "family")}}<a href="/requests" class="hover:text-indigo-200">Requests</a>{{end}}
           {{if eq .Role "admin"}}<a href="/admin" class="hover:text-indigo-200">Admin</a>{{end}}
           <a href="/profile" class="hover:text-indigo-200">Profile</a>
         </div>

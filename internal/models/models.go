@@ -69,6 +69,23 @@ type Event struct {
 	CreatedAt   time.Time
 }
 
+// Request is a family member's request for the facility's admins to decide.
+type Request struct {
+	ID            int64
+	OrgID         int64
+	GroupID       *int64
+	UserID        int64
+	Title         string
+	Details       string
+	Status        string // pending | approved | declined
+	AdminNote     string
+	DecidedAt     *time.Time
+	CreatedAt     time.Time
+	UserName      string // joined
+	GroupName     string // joined, "" if none
+	DecidedByName string // joined, "" if undecided
+}
+
 type Notification struct {
 	ID        int64
 	OrgID     int64
