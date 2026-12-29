@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"html"
 	"strings"
-	"time"
 
 	"github.com/aniwag2/theralert/internal/models"
 )
@@ -23,25 +22,43 @@ func categoryLabel(cat string) string {
 	}
 }
 
+// eventChange says what happened to an event, for the wording of notifications.
+type eventChange string
+
+const (
+	eventAdded     eventChange = ""
+	eventUpdated   eventChange = "Updated"
+	eventCancelled eventChange = "Cancelled"
+)
+
+// prefix puts the change in front of a label, e.g. "Cancelled: Therapy".
+func (c eventChange) prefix(label string) string {
+	if c == eventAdded {
+		return label
+	}
+	return string(c) + ": " + label
+}
+
 // notifyGroup notifies a group's patient and family members about an event,
 // across in-app (persisted + live SSE) and email channels, honoring each
 // recipient's mute preferences. Emails are sent asynchronously.
-func (h *Handlers) notifyGroup(ctx context.Context, e *models.Event, g *models.Group) {
-	loc := h.Loc
-	if loc == nil {
-		loc = time.Local
-	}
+func (h *Handlers) notifyGroup(ctx context.Context, e *models.Event, g *models.Group, change eventChange) {
 
 	recipients, err := h.Store.GroupRecipients(ctx, g.ID)
 	if err != nil {
 		return
 	}
 
-	when := e.StartsAt.In(loc).Format("Mon Jan 2 at 3:04 PM MST")
-	label := categoryLabel(e.Category)
+	start := e.StartsAt.In(h.location())
+	when := start.Format("Mon Jan 2 at 3:04 PM MST")
+	label := change.prefix(categoryLabel(e.Category))
 	repeat := ""
 	if e.Recurrence == "weekly" {
 		repeat = " (repeats weekly)"
+		if change != eventAdded {
+			// The series may have started long ago, so name the weekday instead.
+			when, repeat = start.Format("every Monday at 3:04 PM"), ""
+		}
 	}
 
 	// Single-line message for in-app + SSE.
@@ -58,9 +75,12 @@ func (h *Handlers) notifyGroup(ctx context.Context, e *models.Event, g *models.G
 		if models.IsMuted(prefs, e.Category, g.ID) {
 			continue
 		}
-		eventID := e.ID
-		// Persist the in-app notification.
-		_, _ = h.Store.CreateNotification(ctx, e.OrgID, rcpt.ID, &eventID, msg, details)
+		// Persist the in-app notification. A cancelled event's row is already gone.
+		eventID := &e.ID
+		if change == eventCancelled {
+			eventID = nil
+		}
+		_, _ = h.Store.CreateNotification(ctx, e.OrgID, rcpt.ID, eventID, msg, details)
 		// Live push to any open browser sessions.
 		h.Hub.Notify(rcpt.ID, "notify", payload)
 		// Email (async; uses a detached context implicitly via net/smtp).

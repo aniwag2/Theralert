@@ -3,6 +3,7 @@ package handlers
 import (
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aniwag2/theralert/internal/auth"
@@ -62,10 +63,7 @@ func (h *Handlers) Calendar(w http.ResponseWriter, r *http.Request) {
 	}
 	data["Selected"] = selected
 
-	loc := h.Loc
-	if loc == nil {
-		loc = time.Local
-	}
+	loc := h.location()
 
 	// Month navigation (?y=&m=), default current month.
 	now := time.Now().In(loc)
@@ -148,66 +146,87 @@ func expandOccurrences(events []models.Event, from, to time.Time, loc *time.Loca
 	return out
 }
 
+// eventForm holds the validated fields of the add and edit event forms.
+type eventForm struct {
+	Category, Title, Description, Recurrence string
+	Start                                    time.Time
+}
+
+// parseEventForm validates an event form. now is used for "log now". The second
+// result is a user-facing error message, or "" when the form is valid.
+func parseEventForm(r *http.Request, now time.Time, loc *time.Location) (eventForm, string) {
+	f := eventForm{
+		Category:    r.FormValue("category"),
+		Title:       strings.TrimSpace(r.FormValue("title")),
+		Description: strings.TrimSpace(r.FormValue("description")),
+		Recurrence:  r.FormValue("recurrence"),
+		Start:       now,
+	}
+	if f.Category != "therapy" && f.Category != "activity" && f.Category != "appointment" {
+		f.Category = "activity"
+	}
+	if f.Recurrence != "weekly" {
+		f.Recurrence = "none"
+	}
+	if f.Title == "" {
+		return f, "Title is required."
+	}
+	if r.FormValue("when") != "now" && r.FormValue("datetime") != "" {
+		// HTML datetime-local is interpreted in the app timezone.
+		t, err := time.ParseInLocation(datetimeLocal, r.FormValue("datetime"), loc)
+		if err != nil {
+			return f, "Invalid date/time."
+		}
+		f.Start = t
+	}
+	return f, ""
+}
+
+// datetimeLocal is the value format of an HTML datetime-local input.
+const datetimeLocal = "2006-01-02T15:04"
+
+// calendarURL links to a group's calendar, on the month containing t if given.
+func calendarURL(groupID int64, t time.Time) string {
+	url := "/calendar?group=" + strconv.FormatInt(groupID, 10)
+	if !t.IsZero() {
+		url += "&y=" + strconv.Itoa(t.Year()) + "&m=" + strconv.Itoa(int(t.Month()))
+	}
+	return url
+}
+
+func (h *Handlers) location() *time.Location {
+	if h.Loc == nil {
+		return time.Local
+	}
+	return h.Loc
+}
+
 // CreateEvent logs an event (real-time activity, future one-time, or weekly recurring).
 func (h *Handlers) CreateEvent(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFrom(r.Context())
 	groupID, _ := strconv.ParseInt(r.FormValue("group_id"), 10, 64)
 
-	// Authorize: staff/admin in org, or member of the group.
 	g, err := h.Store.GroupByID(r.Context(), u.OrgID, groupID)
 	if err != nil {
 		http.Error(w, "Group not found", http.StatusNotFound)
 		return
 	}
-	if !u.IsStaffSide() {
-		http.Error(w, "Forbidden", http.StatusForbidden)
+	redirect := calendarURL(g.ID, time.Time{})
+
+	f, msg := parseEventForm(r, time.Now(), h.location())
+	if msg != "" {
+		http.Redirect(w, r, redirect+"&error="+urlEncode(msg), http.StatusSeeOther)
 		return
 	}
-
-	redirect := "/calendar?group=" + strconv.FormatInt(g.ID, 10)
-
-	category := r.FormValue("category")
-	if category != "therapy" && category != "activity" && category != "appointment" {
-		category = "activity"
-	}
-	title := r.FormValue("title")
-	if title == "" {
-		http.Redirect(w, r, redirect+"&error="+urlEncode("Title is required."), http.StatusSeeOther)
-		return
-	}
-	recurrence := r.FormValue("recurrence")
-	if recurrence != "weekly" {
-		recurrence = "none"
-	}
-
-	loc := h.Loc
-	if loc == nil {
-		loc = time.Local
-	}
-	// Determine start time: "now" for instant logging, else the provided datetime.
-	var start time.Time
-	if r.FormValue("when") == "now" || r.FormValue("datetime") == "" {
-		start = time.Now()
-	} else {
-		// HTML datetime-local ("2006-01-02T15:04") is interpreted in the app timezone.
-		t, perr := time.ParseInLocation("2006-01-02T15:04", r.FormValue("datetime"), loc)
-		if perr != nil {
-			http.Redirect(w, r, redirect+"&error="+urlEncode("Invalid date/time."), http.StatusSeeOther)
-			return
-		}
-		start = t
-	}
-
-	staffID := u.ID
 	e := &models.Event{
 		OrgID:       u.OrgID,
 		GroupID:     g.ID,
-		Category:    category,
-		Title:       title,
-		Description: r.FormValue("description"),
-		StartsAt:    start,
-		Recurrence:  recurrence,
-		CreatedBy:   &staffID,
+		Category:    f.Category,
+		Title:       f.Title,
+		Description: f.Description,
+		StartsAt:    f.Start,
+		Recurrence:  f.Recurrence,
+		CreatedBy:   &u.ID,
 	}
 	if _, err := h.Store.CreateEvent(r.Context(), e); err != nil {
 		http.Redirect(w, r, redirect+"&error="+urlEncode("Could not save event."), http.StatusSeeOther)
@@ -215,19 +234,91 @@ func (h *Handlers) CreateEvent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Notify patient + family (in-app + email), honoring mute preferences.
-	h.notifyGroup(r.Context(), e, g)
+	h.notifyGroup(r.Context(), e, g, eventAdded)
 
 	http.Redirect(w, r, redirect+"&flash="+urlEncode("Event added."), http.StatusSeeOther)
 }
 
-// DeleteEvent removes an event (staff/admin only).
-func (h *Handlers) DeleteEvent(w http.ResponseWriter, r *http.Request) {
+// eventAndGroup loads an event in the user's org, with its group.
+func (h *Handlers) eventAndGroup(r *http.Request) (*models.Event, *models.Group, error) {
 	u := auth.UserFrom(r.Context())
 	id, _ := strconv.ParseInt(r.FormValue("event_id"), 10, 64)
-	groupID := r.FormValue("group_id")
-	if err := h.Store.DeleteEvent(r.Context(), u.OrgID, id); err != nil {
-		http.Redirect(w, r, "/calendar?group="+groupID+"&error="+urlEncode("Could not delete event."), http.StatusSeeOther)
+	e, err := h.Store.EventByID(r.Context(), u.OrgID, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	g, err := h.Store.GroupByID(r.Context(), u.OrgID, e.GroupID)
+	return e, g, err
+}
+
+// EditEventForm renders the edit page for one event.
+func (h *Handlers) EditEventForm(w http.ResponseWriter, r *http.Request) {
+	e, g, err := h.eventAndGroup(r)
+	if err != nil {
+		http.Redirect(w, r, "/calendar?error="+urlEncode("That event no longer exists."), http.StatusSeeOther)
 		return
 	}
-	http.Redirect(w, r, "/calendar?group="+groupID+"&flash="+urlEncode("Event deleted."), http.StatusSeeOther)
+	data := h.view(r)
+	if msg := r.URL.Query().Get("error"); msg != "" {
+		data["Error"] = msg
+	}
+	start := e.StartsAt.In(h.location())
+	data["Event"] = e
+	data["Group"] = g
+	data["DateTime"] = start.Format(datetimeLocal)
+	data["BackURL"] = calendarURL(g.ID, start)
+	h.View.Render(w, http.StatusOK, "event_edit", data)
+}
+
+// UpdateEvent saves changes to an event and notifies the group. Editing a weekly
+// event changes the whole series.
+func (h *Handlers) UpdateEvent(w http.ResponseWriter, r *http.Request) {
+	e, g, err := h.eventAndGroup(r)
+	if err != nil {
+		http.Redirect(w, r, "/calendar?error="+urlEncode("That event no longer exists."), http.StatusSeeOther)
+		return
+	}
+	editURL := "/events/edit?event_id=" + strconv.FormatInt(e.ID, 10)
+	if r.FormValue("datetime") == "" {
+		http.Redirect(w, r, editURL+"&error="+urlEncode("Date and time are required."), http.StatusSeeOther)
+		return
+	}
+	loc := h.location()
+	f, msg := parseEventForm(r, time.Now(), loc)
+	if msg != "" {
+		http.Redirect(w, r, editURL+"&error="+urlEncode(msg), http.StatusSeeOther)
+		return
+	}
+	// The form has minute precision, so keep the exact start if it wasn't changed.
+	if f.Start.Format(datetimeLocal) == e.StartsAt.In(loc).Format(datetimeLocal) {
+		f.Start = e.StartsAt
+	}
+	back := calendarURL(g.ID, f.Start.In(loc))
+	if f == (eventForm{e.Category, e.Title, e.Description, e.Recurrence, e.StartsAt}) {
+		http.Redirect(w, r, back+"&flash="+urlEncode("No changes to save."), http.StatusSeeOther)
+		return
+	}
+	e.Category, e.Title, e.Description, e.Recurrence, e.StartsAt = f.Category, f.Title, f.Description, f.Recurrence, f.Start
+	if err := h.Store.UpdateEvent(r.Context(), e); err != nil {
+		http.Redirect(w, r, editURL+"&error="+urlEncode("Could not save event."), http.StatusSeeOther)
+		return
+	}
+	h.notifyGroup(r.Context(), e, g, eventUpdated)
+	http.Redirect(w, r, back+"&flash="+urlEncode("Event updated."), http.StatusSeeOther)
+}
+
+// DeleteEvent removes an event (staff/admin only) and notifies the group.
+func (h *Handlers) DeleteEvent(w http.ResponseWriter, r *http.Request) {
+	e, g, err := h.eventAndGroup(r)
+	if err != nil {
+		http.Redirect(w, r, "/calendar?error="+urlEncode("That event no longer exists."), http.StatusSeeOther)
+		return
+	}
+	back := calendarURL(g.ID, time.Time{})
+	if err := h.Store.DeleteEvent(r.Context(), e.OrgID, e.ID); err != nil {
+		http.Redirect(w, r, back+"&error="+urlEncode("Could not delete event."), http.StatusSeeOther)
+		return
+	}
+	h.notifyGroup(r.Context(), e, g, eventCancelled)
+	http.Redirect(w, r, back+"&flash="+urlEncode("Event deleted."), http.StatusSeeOther)
 }

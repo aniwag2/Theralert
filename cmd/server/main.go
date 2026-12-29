@@ -94,6 +94,8 @@ func main() {
 		sr.Post("/groups/members/remove", h.RemoveMember)
 		sr.Post("/groups/delete", h.DeleteGroup)
 		sr.Post("/events", h.CreateEvent)
+		sr.Get("/events/edit", h.EditEventForm)
+		sr.Post("/events/update", h.UpdateEvent)
 		sr.Post("/events/delete", h.DeleteEvent)
 	})
 

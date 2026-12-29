@@ -51,6 +51,33 @@ func (s *Store) RecentEvents(ctx context.Context, groupID int64, limit int) ([]E
 	return scanEvents(rows)
 }
 
+// EventByID returns an event scoped to an org.
+func (s *Store) EventByID(ctx context.Context, orgID, id int64) (*Event, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT id, org_id, group_id, category, title, description, starts_at, ends_at, recurrence, created_by, created_at
+		 FROM events WHERE id = $1 AND org_id = $2`, id, orgID)
+	if err != nil {
+		return nil, err
+	}
+	events, err := scanEvents(rows)
+	if err != nil {
+		return nil, err
+	}
+	if len(events) == 0 {
+		return nil, ErrNotFound
+	}
+	return &events[0], nil
+}
+
+// UpdateEvent saves an event's editable fields.
+func (s *Store) UpdateEvent(ctx context.Context, e *Event) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE events SET category = $3, title = $4, description = $5, starts_at = $6, recurrence = $7
+		 WHERE id = $1 AND org_id = $2`,
+		e.ID, e.OrgID, e.Category, e.Title, e.Description, e.StartsAt, e.Recurrence)
+	return err
+}
+
 // DeleteEvent removes an event scoped to an org.
 func (s *Store) DeleteEvent(ctx context.Context, orgID, id int64) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM events WHERE id = $1 AND org_id = $2`, id, orgID)
