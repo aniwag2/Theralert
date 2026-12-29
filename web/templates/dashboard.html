@@ -21,6 +21,10 @@
       <p class="text-gray-500 text-sm">Log activities in real time, schedule one-time and weekly events, print the month.</p>
     </a>
     {{if eq .User.Role "admin"}}
+    <a href="/requests" class="card hover:shadow-lg transition-shadow">
+      <h2 class="text-xl font-semibold mb-2">Requests →</h2>
+      <p class="text-gray-500 text-sm">Approve or decline requests from family members.</p>
+    </a>
     <a href="/admin" class="card hover:shadow-lg transition-shadow">
       <h2 class="text-xl font-semibold mb-2">Admin →</h2>
       <p class="text-gray-500 text-sm">Add staff, manage admin roles, and organization settings.</p>
@@ -37,6 +41,12 @@
       <h2 class="text-xl font-semibold mb-2">Notifications →</h2>
       <p class="text-gray-500 text-sm">See live updates about your group and choose what to mute.</p>
     </a>
+    {{if eq .User.Role "family"}}
+    <a href="/requests" class="card hover:shadow-lg transition-shadow">
+      <h2 class="text-xl font-semibold mb-2">Requests →</h2>
+      <p class="text-gray-500 text-sm">Ask the facility's admins for something and see their answer.</p>
+    </a>
+    {{end}}
   </div>
   {{end}}
 </div>

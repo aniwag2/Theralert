@@ -9,11 +9,11 @@
     <div class="flex items-end gap-3">
       {{if .Groups}}
       <form method="get" action="/calendar">
-        <label class="label" for="group">Group</label>
+        <label class="label" for="group">Calendar</label>
         <select class="input" id="group" name="group" onchange="this.form.submit()">
           {{$sel := .Selected}}
           {{range .Groups}}
-          <option value="{{.ID}}" {{if and $sel (eq .ID $sel.ID)}}selected{{end}}>{{.Name}}{{if .PatientName}} · {{.PatientName}}{{end}}</option>
+          <option value="{{.Key}}" {{if eq .Key $sel.Key}}selected{{end}}>{{.Name}}{{if .PatientName}} · {{.PatientName}}{{end}}</option>
           {{end}}
         </select>
       </form>
@@ -30,11 +30,12 @@
   {{end}}
 
   {{if .NoGroups}}
-  <div class="card text-center text-gray-500">
+  <div class="card text-center text-gray-500 no-print">
     {{if .User.IsStaffSide}}No groups yet. <a href="/groups" class="text-indigo-600 hover:underline">Create one</a> to start scheduling.
     {{else}}You're not part of any group yet. Your facility's staff will add you.{{end}}
+    In the meantime, here is the facility calendar.
   </div>
-  {{else}}
+  {{end}}
 
   <div class="grid grid-cols-1 lg:grid-cols-4 gap-6">
     <!-- Calendar -->
@@ -42,9 +43,9 @@
       <div class="flex items-center justify-between">
         <h2 class="text-xl font-semibold">{{.MonthLabel}}</h2>
         <div class="flex items-center gap-2 no-print">
-          <a class="btn-secondary py-1.5 px-3" href="/calendar?group={{.Selected.ID}}&y={{.PrevY}}&m={{.PrevM}}">←</a>
-          <a class="btn-secondary py-1.5 px-3" href="/calendar?group={{.Selected.ID}}">Today</a>
-          <a class="btn-secondary py-1.5 px-3" href="/calendar?group={{.Selected.ID}}&y={{.NextY}}&m={{.NextM}}">→</a>
+          <a class="btn-secondary py-1.5 px-3" href="/calendar?group={{.Selected.Key}}&y={{.PrevY}}&m={{.PrevM}}">←</a>
+          <a class="btn-secondary py-1.5 px-3" href="/calendar?group={{.Selected.Key}}">Today</a>
+          <a class="btn-secondary py-1.5 px-3" href="/calendar?group={{.Selected.Key}}&y={{.NextY}}&m={{.NextM}}">→</a>
         </div>
       </div>
 
@@ -55,7 +56,10 @@
         <span class="inline-flex items-center gap-1.5"><span class="h-3 w-3 rounded-sm bg-appointment"></span>Dr. appointment</span>
       </div>
 
-      <div class="overflow-hidden rounded-xl border border-gray-200 bg-white print-border">
+      <div id="calendar-grid" class="overflow-hidden rounded-xl border border-gray-200 bg-white print-border"
+           hx-get="/calendar?group={{.Selected.Key}}&y={{.Year}}&m={{.Month}}"
+           hx-trigger="calendar-changed[!detail.group || detail.group == '{{.Selected.Key}}'] from:body"
+           hx-select="#calendar-grid" hx-select-oob="#recent-events" hx-swap="outerHTML">
         <div class="grid grid-cols-7 bg-gray-50 text-xs font-semibold text-gray-500">
           <div class="px-2 py-2 text-center">Sun</div>
           <div class="px-2 py-2 text-center">Mon</div>
@@ -75,12 +79,12 @@
             </div>
             <div class="mt-1 space-y-1">
               {{range .Occurrences}}
-              <div class="rounded px-1.5 py-0.5 text-[11px] leading-tight text-white truncate
+              <a {{if $.CanEdit}}href="/events/edit?event_id={{.Event.ID}}"{{end}} class="block rounded px-1.5 py-0.5 text-[11px] leading-tight text-white truncate
                           {{if eq .Event.Category "therapy"}}bg-therapy{{else if eq .Event.Category "appointment"}}bg-appointment{{else}}bg-activity{{end}}"
                    title="{{tfmt "3:04 PM" .Start}} — {{.Event.Title}}{{if .Event.Description}}: {{.Event.Description}}{{end}}">
                 <span class="font-medium">{{tfmt "3:04 PM" .Start}}</span> {{.Event.Title}}
                 {{if eq .Event.Recurrence "weekly"}}<span title="repeats weekly">↻</span>{{end}}
-              </div>
+              </a>
               {{end}}
             </div>
           </div>
@@ -95,8 +99,11 @@
       {{if .CanEdit}}
       <div class="card">
         <h2 class="text-lg font-semibold mb-3">Log / schedule</h2>
+        {{if .Selected.IsFacility}}
+        <p class="mb-3 text-xs text-gray-500">Facility events are visible to everyone in {{.Org.Name}} and don't send notifications.</p>
+        {{end}}
         <form method="post" action="/events" class="space-y-3">
-          <input type="hidden" name="group_id" value="{{.Selected.ID}}">
+          <input type="hidden" name="group_id" value="{{.Selected.Key}}">
           <div>
             <label class="label" for="title">Title</label>
             <input class="input" id="title" name="title" type="text" required placeholder="e.g. Physical therapy">
@@ -138,7 +145,7 @@
 
       <div class="card">
         <h2 class="text-lg font-semibold mb-3">Recent</h2>
-        <ul class="space-y-2">
+        <ul id="recent-events" class="space-y-2">
           {{range .Recent}}
           <li class="flex items-start justify-between gap-2 text-sm">
             <div>
@@ -148,11 +155,14 @@
               <span class="text-gray-400">· {{tfmt "Jan 2, 3:04 PM" .StartsAt}}{{if eq .Recurrence "weekly"}} ↻{{end}}</span>
             </div>
             {{if $.CanEdit}}
-            <form method="post" action="/events/delete">
-              <input type="hidden" name="event_id" value="{{.ID}}">
-              <input type="hidden" name="group_id" value="{{$.Selected.ID}}">
-              <button class="text-xs text-red-500 hover:underline">×</button>
-            </form>
+            <div class="flex flex-none items-center gap-2">
+              <a href="/events/edit?event_id={{.ID}}" class="text-xs text-indigo-600 hover:underline">Edit</a>
+              <form method="post" action="/events/delete"
+                    onsubmit="return confirm('Delete this event?{{if not $.Selected.IsFacility}} The group will be notified.{{end}}');">
+                <input type="hidden" name="event_id" value="{{.ID}}">
+                <button class="text-xs text-red-500 hover:underline" title="Delete" aria-label="Delete {{.Title}}">×</button>
+              </form>
+            </div>
             {{end}}
           </li>
           {{else}}
@@ -162,6 +172,5 @@
       </div>
     </div>
   </div>
-  {{end}}
 </div>
 {{end}}

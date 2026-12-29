@@ -90,9 +90,21 @@ func main() {
 		sr.Use(auth.RequireRole("admin", "staff"))
 		sr.Get("/groups", h.Groups)
 		sr.Post("/groups", h.CreateGroup)
+		sr.Post("/groups/update", h.UpdateGroup)
+		sr.Post("/groups/members/remove", h.RemoveMember)
 		sr.Post("/groups/delete", h.DeleteGroup)
 		sr.Post("/events", h.CreateEvent)
+		sr.Get("/events/edit", h.EditEventForm)
+		sr.Post("/events/update", h.UpdateEvent)
 		sr.Post("/events/delete", h.DeleteEvent)
+	})
+
+	// Requests: family members send them, admins decide them.
+	r.Group(func(qr chi.Router) {
+		qr.Use(auth.RequireAuth)
+		qr.With(auth.RequireRole("admin", "family")).Get("/requests", h.Requests)
+		qr.With(auth.RequireRole("family")).Post("/requests", h.CreateRequest)
+		qr.With(auth.RequireRole("admin")).Post("/requests/decide", h.DecideRequest)
 	})
 
 	// Admin-only routes.

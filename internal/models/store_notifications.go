@@ -8,14 +8,14 @@ import (
 // --- Notifications ---
 
 // CreateNotification records an in-app notification for a user.
-func (s *Store) CreateNotification(ctx context.Context, orgID, userID int64, eventID *int64, message string) (*Notification, error) {
+func (s *Store) CreateNotification(ctx context.Context, orgID, userID int64, eventID *int64, message, details string) (*Notification, error) {
 	n := &Notification{}
 	err := s.pool.QueryRow(ctx,
-		`INSERT INTO notifications (org_id, user_id, event_id, message)
-		 VALUES ($1,$2,$3,$4)
-		 RETURNING id, org_id, user_id, event_id, message, read_at, created_at`,
-		orgID, userID, eventID, message,
-	).Scan(&n.ID, &n.OrgID, &n.UserID, &n.EventID, &n.Message, &n.ReadAt, &n.CreatedAt)
+		`INSERT INTO notifications (org_id, user_id, event_id, message, details)
+		 VALUES ($1,$2,$3,$4,$5)
+		 RETURNING id, org_id, user_id, event_id, message, details, read_at, created_at`,
+		orgID, userID, eventID, message, details,
+	).Scan(&n.ID, &n.OrgID, &n.UserID, &n.EventID, &n.Message, &n.Details, &n.ReadAt, &n.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -25,7 +25,7 @@ func (s *Store) CreateNotification(ctx context.Context, orgID, userID int64, eve
 // NotificationsForUser returns a user's most recent notifications.
 func (s *Store) NotificationsForUser(ctx context.Context, userID int64, limit int) ([]Notification, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, org_id, user_id, event_id, message, read_at, created_at
+		`SELECT id, org_id, user_id, event_id, message, details, read_at, created_at
 		 FROM notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`, userID, limit)
 	if err != nil {
 		return nil, err
@@ -34,7 +34,7 @@ func (s *Store) NotificationsForUser(ctx context.Context, userID int64, limit in
 	var out []Notification
 	for rows.Next() {
 		var n Notification
-		if err := rows.Scan(&n.ID, &n.OrgID, &n.UserID, &n.EventID, &n.Message, &n.ReadAt, &n.CreatedAt); err != nil {
+		if err := rows.Scan(&n.ID, &n.OrgID, &n.UserID, &n.EventID, &n.Message, &n.Details, &n.ReadAt, &n.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, n)

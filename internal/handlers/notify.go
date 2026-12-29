@@ -2,10 +2,10 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"html"
 	"strings"
-	"time"
 
 	"github.com/aniwag2/theralert/internal/models"
 )
@@ -22,13 +22,30 @@ func categoryLabel(cat string) string {
 	}
 }
 
+// eventChange says what happened to an event, for the wording of notifications.
+type eventChange string
+
+const (
+	eventAdded     eventChange = ""
+	eventUpdated   eventChange = "Updated"
+	eventCancelled eventChange = "Cancelled"
+)
+
+// prefix puts the change in front of a label, e.g. "Cancelled: Therapy".
+func (c eventChange) prefix(label string) string {
+	if c == eventAdded {
+		return label
+	}
+	return string(c) + ": " + label
+}
+
 // notifyGroup notifies a group's patient and family members about an event,
 // across in-app (persisted + live SSE) and email channels, honoring each
-// recipient's mute preferences. Emails are sent asynchronously.
-func (h *Handlers) notifyGroup(ctx context.Context, e *models.Event, g *models.Group) {
-	loc := h.Loc
-	if loc == nil {
-		loc = time.Local
+// recipient's mute preferences. Emails are sent asynchronously. Events on the
+// facility calendar never notify.
+func (h *Handlers) notifyGroup(ctx context.Context, e *models.Event, g *models.Group, change eventChange) {
+	if g.IsFacility() {
+		return
 	}
 
 	recipients, err := h.Store.GroupRecipients(ctx, g.ID)
@@ -36,15 +53,22 @@ func (h *Handlers) notifyGroup(ctx context.Context, e *models.Event, g *models.G
 		return
 	}
 
-	when := e.StartsAt.In(loc).Format("Mon Jan 2 at 3:04 PM MST")
-	label := categoryLabel(e.Category)
+	start := e.StartsAt.In(h.location())
+	when := start.Format("Mon Jan 2 at 3:04 PM MST")
+	label := change.prefix(categoryLabel(e.Category))
 	repeat := ""
 	if e.Recurrence == "weekly" {
 		repeat = " (repeats weekly)"
+		if change != eventAdded {
+			// The series may have started long ago, so name the weekday instead.
+			when, repeat = start.Format("every Monday at 3:04 PM"), ""
+		}
 	}
 
 	// Single-line message for in-app + SSE.
 	msg := fmt.Sprintf("%s: %s — %s%s", label, e.Title, when, repeat)
+
+	details := strings.TrimSpace(e.Description)
 
 	subject := fmt.Sprintf("Theralert: %s for %s", label, groupName(g))
 	body := buildEmailHTML(label, e, g, when, repeat)
@@ -54,19 +78,45 @@ func (h *Handlers) notifyGroup(ctx context.Context, e *models.Event, g *models.G
 		if models.IsMuted(prefs, e.Category, g.ID) {
 			continue
 		}
-		eventID := e.ID
-		// Persist the in-app notification.
-		_, _ = h.Store.CreateNotification(ctx, e.OrgID, rcpt.ID, &eventID, msg)
-		// Live push to any open browser sessions.
-		h.Hub.Notify(rcpt.ID, "notify", msg)
-		// Email (async; uses a detached context implicitly via net/smtp).
-		if h.Email != nil && h.Email.Enabled() {
-			to := rcpt.Email
-			go func() {
-				_ = h.Email.Send(to, subject, body)
-			}()
+		// A cancelled event's row is already gone, so it can't be referenced.
+		eventID := &e.ID
+		if change == eventCancelled {
+			eventID = nil
 		}
+		h.deliver(ctx, rcpt, eventID, msg, details, subject, body)
 	}
+}
+
+// deliver sends one notification to one user: saved in the app, pushed live to
+// open browsers, and emailed (asynchronously) if SMTP is configured.
+func (h *Handlers) deliver(ctx context.Context, to models.User, eventID *int64, msg, details, subject, body string) {
+	_, _ = h.Store.CreateNotification(ctx, to.OrgID, to.ID, eventID, msg, details)
+	h.Hub.Notify(to.ID, "notify", livePayload(msg, details))
+	if h.Email != nil && h.Email.Enabled() {
+		go func() {
+			_ = h.Email.Send(to.Email, subject, body)
+		}()
+	}
+}
+
+// refreshCalendars tells every open browser that can see this event's calendar
+// to reload it. It carries no event data and is not a notification, so mute
+// preferences don't apply.
+func (h *Handlers) refreshCalendars(ctx context.Context, e *models.Event, g *models.Group) {
+	ids, err := h.Store.CalendarViewers(ctx, e.OrgID, e.GroupID)
+	if err != nil {
+		return
+	}
+	for _, id := range ids {
+		h.Hub.Notify(id, "calendar", g.Key())
+	}
+}
+
+// livePayload encodes a live notification for the browser. JSON keeps it on one
+// line, which SSE requires even when the details contain line breaks.
+func livePayload(message, details string) string {
+	b, _ := json.Marshal(map[string]string{"message": message, "details": details})
+	return string(b)
 }
 
 func groupName(g *models.Group) string {

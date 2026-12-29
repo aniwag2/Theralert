@@ -21,6 +21,7 @@
         <span class="mt-1.5 h-2 w-2 flex-none rounded-full {{if .ReadAt}}bg-gray-300{{else}}bg-indigo-500{{end}}"></span>
         <div class="flex-1">
           <p class="text-sm {{if not .ReadAt}}font-medium{{end}}">{{.Message}}</p>
+          {{if .Details}}<p class="text-sm text-gray-600 whitespace-pre-line break-words">{{.Details}}</p>{{end}}
           <p class="text-xs text-gray-400">{{tfmt "Mon Jan 2, 3:04 PM" .CreatedAt}}</p>
         </div>
       </li>
