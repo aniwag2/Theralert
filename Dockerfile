@@ -1,7 +1,7 @@
 # Theralert (Go rewrite) — multi-stage build.
 # Stage 1 compiles Tailwind CSS and the Go binary; Stage 2 is a tiny runtime image.
 
-FROM golang:1.25-bookworm AS build
+FROM golang:1.27-bookworm AS build
 WORKDIR /src
 
 # Cache module downloads.

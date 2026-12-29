@@ -64,7 +64,7 @@ IP from Cloudflare's header.
 
 ## Running locally (development)
 
-Requires Go 1.25+ and a reachable PostgreSQL.
+Requires Go 1.27+ and a reachable PostgreSQL.
 
 ```bash
 make run     # downloads the Tailwind CLI if needed, builds CSS, runs the server

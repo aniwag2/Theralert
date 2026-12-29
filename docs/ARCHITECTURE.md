@@ -115,7 +115,7 @@ The top quality goals, in priority order, that shaped the architecture:
 
 | Constraint | Detail |
 |---|---|
-| Language/runtime | Go 1.25 (`go.mod`: `go 1.25.6`). Production binary is statically linked (`CGO_ENABLED=0`). |
+| Language/runtime | Go 1.27 (`go.mod`: `go 1.27.5`). Production binary is statically linked (`CGO_ENABLED=0`). |
 | No Node.js at runtime | The Next.js stack was intentionally removed. CSS is compiled at build time with the standalone Tailwind CLI. |
 | Database | PostgreSQL 16 (container image `postgres:16-alpine`). |
 | UI technology | Server-rendered HTML (`html/template`), HTMX 1.9.12 (vendored), Tailwind CSS 3.4.17. No SPA framework. |
@@ -238,7 +238,7 @@ flowchart LR
     end
 
     subgraph host["Theralert host (Docker Compose)"]
-        app["Theralert Server<br/>[Container: Go 1.25 binary, Alpine 3.20]<br/>HTTP server, routing, auth, business logic,<br/>templates, SSE hub, SMTP client"]
+        app["Theralert Server<br/>[Container: Go 1.27 binary, Alpine 3.20]<br/>HTTP server, routing, auth, business logic,<br/>templates, SSE hub, SMTP client"]
         db[("PostgreSQL 16<br/>[Container: postgres:16-alpine]<br/>Organizations, users, groups, events,<br/>notifications, mute preferences")]
     end
 
@@ -255,7 +255,7 @@ flowchart LR
 | Container | Technology | Responsibility | Persistence |
 |---|---|---|---|
 | Web Browser | HTML5, HTMX 1.9.12, Tailwind CSS, `EventSource` | Displays pages, submits forms, polls `/clock` (1 s) and `/notifications/count` (20 s), shows live toasts from `/sse`. | Session cookie only. |
-| Theralert Server | Go 1.25, chi v5, pgx v5, gorilla/sessions, `html/template`, `net/smtp` | All application behavior. Stateless except for the in-memory SSE subscriber registry. | None on disk. |
+| Theralert Server | Go 1.27, chi v5, pgx v5, gorilla/sessions, `html/template`, `net/smtp` | All application behavior. Stateless except for the in-memory SSE subscriber registry. | None on disk. |
 | PostgreSQL | PostgreSQL 16 | System of record. | Docker volume `theralert_db_data`. |
 | Reverse proxy | Operator's choice (Cloudflare Tunnel recommended in README) | Public TLS endpoint and hostname. | — |
 | SMTP service | Any SMTP submission server | Email delivery. | — |
@@ -817,7 +817,7 @@ flowchart TB
 ```mermaid
 flowchart LR
     src["Source tree<br/>(.dockerignore excludes .git, .env,<br/>binaries, app.css, tailwind binary)"] --> s1
-    subgraph s1["Stage 'build' — golang:1.25-bookworm"]
+    subgraph s1["Stage 'build' — golang:1.27-bookworm"]
         b1["COPY go.mod go.sum → go mod download (cached layer)"] --> b2["COPY . ."]
         b2 --> b3["curl tailwindcss-linux-x64 v3.4.17<br/>tailwindcss -c tailwind.theralert.config.js<br/>-i web/static/css/input.css -o app.css --minify"]
         b3 --> b4["CGO_ENABLED=0 GOOS=linux<br/>go build -ldflags='-s -w' -o /theralert ./cmd/server<br/>(templates, CSS, JS, SQL embedded)"]
@@ -1790,7 +1790,7 @@ make css-watch      # optional: recompile CSS on template changes
 
 | Component | Version | Purpose | License |
 |---|---|---|---|
-| Go toolchain and standard library | 1.25.6 | Language, `net/http`, `html/template`, `net/smtp`, `embed` | BSD-3-Clause |
+| Go toolchain and standard library | 1.27.5 | Language, `net/http`, `html/template`, `net/smtp`, `embed` | BSD-3-Clause |
 | `github.com/go-chi/chi/v5` | v5.4.0 | Router and middleware | MIT |
 | `github.com/jackc/pgx/v5` | v5.10.0 | PostgreSQL driver and pool | MIT |
 | `github.com/gorilla/sessions` | v1.4.0 | Cookie sessions | BSD-3-Clause |
