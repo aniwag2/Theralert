@@ -45,12 +45,12 @@
         {{if eq .Event.Recurrence "weekly"}}<p class="text-xs text-gray-500 mt-1">Changes apply to every week of this event, including past weeks.</p>{{end}}
       </div>
       <button class="btn-primary w-full" type="submit">Save changes</button>
-      <p class="text-xs text-gray-500">The patient and family in this group are notified when you save or delete.</p>
+      <p class="text-xs text-gray-500">{{if .Group.IsFacility}}Facility events don't send notifications.{{else}}The patient and family in this group are notified when you save or delete.{{end}}</p>
     </form>
   </div>
 
   <form method="post" action="/events/delete" class="text-right"
-        onsubmit="return confirm('Delete this event{{if eq .Event.Recurrence "weekly"}} and all its weekly repeats{{end}}? The group will be notified.');">
+        onsubmit="return confirm('Delete this event{{if eq .Event.Recurrence "weekly"}} and all its weekly repeats{{end}}?{{if not .Group.IsFacility}} The group will be notified.{{end}}');">
     <input type="hidden" name="event_id" value="{{.Event.ID}}">
     <button class="btn-danger text-sm">Delete event</button>
   </form>

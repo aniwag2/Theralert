@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -42,24 +43,17 @@ func (h *Handlers) Calendar(w http.ResponseWriter, r *http.Request) {
 	} else {
 		groups, _ = h.Store.GroupsForUser(r.Context(), u.ID)
 	}
+	data["NoGroups"] = len(groups) == 0
+	// Everyone in the facility can also open the common calendar.
+	groups = append(groups, *models.FacilityCalendar(u.OrgID))
 	data["Groups"] = groups
 
-	if len(groups) == 0 {
-		data["NoGroups"] = true
-		h.View.Render(w, http.StatusOK, "calendar", data)
-		return
-	}
-
-	// Selected group (default first). Authorize access.
-	selID, _ := strconv.ParseInt(r.URL.Query().Get("group"), 10, 64)
-	var selected *models.Group
+	// Selected calendar (default first). Only calendars in the list are allowed.
+	selected := &groups[0]
 	for i := range groups {
-		if groups[i].ID == selID {
+		if groups[i].Key() == r.URL.Query().Get("group") {
 			selected = &groups[i]
 		}
-	}
-	if selected == nil {
-		selected = &groups[0]
 	}
 	data["Selected"] = selected
 
@@ -82,7 +76,7 @@ func (h *Handlers) Calendar(w http.ResponseWriter, r *http.Request) {
 		gridEnd = monthEnd.AddDate(0, 0, int(7-wd))
 	}
 
-	events, _ := h.Store.EventsForCalendar(r.Context(), selected.ID, gridStart, gridEnd)
+	events, _ := h.Store.EventsForCalendar(r.Context(), u.OrgID, selected.ID, gridStart, gridEnd)
 	occByDay := expandOccurrences(events, gridStart, gridEnd, loc)
 
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
@@ -111,7 +105,7 @@ func (h *Handlers) Calendar(w http.ResponseWriter, r *http.Request) {
 	data["NextY"], data["NextM"] = next.Year(), int(next.Month())
 	data["Today"] = now
 	data["CanEdit"] = u.IsStaffSide()
-	data["Recent"], _ = h.Store.RecentEvents(r.Context(), selected.ID, 8)
+	data["Recent"], _ = h.Store.RecentEvents(r.Context(), u.OrgID, selected.ID, 8)
 
 	h.View.Render(w, http.StatusOK, "calendar", data)
 }
@@ -186,9 +180,9 @@ func parseEventForm(r *http.Request, now time.Time, loc *time.Location) (eventFo
 // datetimeLocal is the value format of an HTML datetime-local input.
 const datetimeLocal = "2006-01-02T15:04"
 
-// calendarURL links to a group's calendar, on the month containing t if given.
-func calendarURL(groupID int64, t time.Time) string {
-	url := "/calendar?group=" + strconv.FormatInt(groupID, 10)
+// calendarURL links to a calendar, on the month containing t if given.
+func calendarURL(g *models.Group, t time.Time) string {
+	url := "/calendar?group=" + g.Key()
 	if !t.IsZero() {
 		url += "&y=" + strconv.Itoa(t.Year()) + "&m=" + strconv.Itoa(int(t.Month()))
 	}
@@ -202,17 +196,24 @@ func (h *Handlers) location() *time.Location {
 	return h.Loc
 }
 
+// calendarByKey resolves a form's group_id, which is a group id or "facility".
+func (h *Handlers) calendarByKey(ctx context.Context, orgID int64, key string) (*models.Group, error) {
+	if key == "facility" {
+		return models.FacilityCalendar(orgID), nil
+	}
+	id, _ := strconv.ParseInt(key, 10, 64)
+	return h.Store.GroupByID(ctx, orgID, id)
+}
+
 // CreateEvent logs an event (real-time activity, future one-time, or weekly recurring).
 func (h *Handlers) CreateEvent(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFrom(r.Context())
-	groupID, _ := strconv.ParseInt(r.FormValue("group_id"), 10, 64)
-
-	g, err := h.Store.GroupByID(r.Context(), u.OrgID, groupID)
+	g, err := h.calendarByKey(r.Context(), u.OrgID, r.FormValue("group_id"))
 	if err != nil {
 		http.Error(w, "Group not found", http.StatusNotFound)
 		return
 	}
-	redirect := calendarURL(g.ID, time.Time{})
+	redirect := calendarURL(g, time.Time{})
 
 	f, msg := parseEventForm(r, time.Now(), h.location())
 	if msg != "" {
@@ -235,19 +236,23 @@ func (h *Handlers) CreateEvent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Notify patient + family (in-app + email), honoring mute preferences.
+	// Facility events don't notify anyone.
 	h.notifyGroup(r.Context(), e, g, eventAdded)
-	h.refreshCalendars(r.Context(), e)
+	h.refreshCalendars(r.Context(), e, g)
 
 	http.Redirect(w, r, redirect+"&flash="+urlEncode("Event added."), http.StatusSeeOther)
 }
 
-// eventAndGroup loads an event in the user's org, with its group.
+// eventAndGroup loads an event in the user's org, with its calendar.
 func (h *Handlers) eventAndGroup(r *http.Request) (*models.Event, *models.Group, error) {
 	u := auth.UserFrom(r.Context())
 	id, _ := strconv.ParseInt(r.FormValue("event_id"), 10, 64)
 	e, err := h.Store.EventByID(r.Context(), u.OrgID, id)
 	if err != nil {
 		return nil, nil, err
+	}
+	if e.GroupID == 0 {
+		return e, models.FacilityCalendar(u.OrgID), nil
 	}
 	g, err := h.Store.GroupByID(r.Context(), u.OrgID, e.GroupID)
 	return e, g, err
@@ -268,7 +273,7 @@ func (h *Handlers) EditEventForm(w http.ResponseWriter, r *http.Request) {
 	data["Event"] = e
 	data["Group"] = g
 	data["DateTime"] = start.Format(datetimeLocal)
-	data["BackURL"] = calendarURL(g.ID, start)
+	data["BackURL"] = calendarURL(g, start)
 	h.View.Render(w, http.StatusOK, "event_edit", data)
 }
 
@@ -295,7 +300,7 @@ func (h *Handlers) UpdateEvent(w http.ResponseWriter, r *http.Request) {
 	if f.Start.Format(datetimeLocal) == e.StartsAt.In(loc).Format(datetimeLocal) {
 		f.Start = e.StartsAt
 	}
-	back := calendarURL(g.ID, f.Start.In(loc))
+	back := calendarURL(g, f.Start.In(loc))
 	if f == (eventForm{e.Category, e.Title, e.Description, e.Recurrence, e.StartsAt}) {
 		http.Redirect(w, r, back+"&flash="+urlEncode("No changes to save."), http.StatusSeeOther)
 		return
@@ -306,7 +311,7 @@ func (h *Handlers) UpdateEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.notifyGroup(r.Context(), e, g, eventUpdated)
-	h.refreshCalendars(r.Context(), e)
+	h.refreshCalendars(r.Context(), e, g)
 	http.Redirect(w, r, back+"&flash="+urlEncode("Event updated."), http.StatusSeeOther)
 }
 
@@ -317,12 +322,12 @@ func (h *Handlers) DeleteEvent(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/calendar?error="+urlEncode("That event no longer exists."), http.StatusSeeOther)
 		return
 	}
-	back := calendarURL(g.ID, time.Time{})
+	back := calendarURL(g, time.Time{})
 	if err := h.Store.DeleteEvent(r.Context(), e.OrgID, e.ID); err != nil {
 		http.Redirect(w, r, back+"&error="+urlEncode("Could not delete event."), http.StatusSeeOther)
 		return
 	}
 	h.notifyGroup(r.Context(), e, g, eventCancelled)
-	h.refreshCalendars(r.Context(), e)
+	h.refreshCalendars(r.Context(), e, g)
 	http.Redirect(w, r, back+"&flash="+urlEncode("Event deleted."), http.StatusSeeOther)
 }

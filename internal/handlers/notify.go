@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
-	"strconv"
 	"strings"
 
 	"github.com/aniwag2/theralert/internal/models"
@@ -42,8 +41,12 @@ func (c eventChange) prefix(label string) string {
 
 // notifyGroup notifies a group's patient and family members about an event,
 // across in-app (persisted + live SSE) and email channels, honoring each
-// recipient's mute preferences. Emails are sent asynchronously.
+// recipient's mute preferences. Emails are sent asynchronously. Events on the
+// facility calendar never notify.
 func (h *Handlers) notifyGroup(ctx context.Context, e *models.Event, g *models.Group, change eventChange) {
+	if g.IsFacility() {
+		return
+	}
 
 	recipients, err := h.Store.GroupRecipients(ctx, g.ID)
 	if err != nil {
@@ -97,13 +100,13 @@ func (h *Handlers) notifyGroup(ctx context.Context, e *models.Event, g *models.G
 // refreshCalendars tells every open browser that can see this event's calendar
 // to reload it. It carries no event data and is not a notification, so mute
 // preferences don't apply.
-func (h *Handlers) refreshCalendars(ctx context.Context, e *models.Event) {
+func (h *Handlers) refreshCalendars(ctx context.Context, e *models.Event, g *models.Group) {
 	ids, err := h.Store.CalendarViewers(ctx, e.OrgID, e.GroupID)
 	if err != nil {
 		return
 	}
 	for _, id := range ids {
-		h.Hub.Notify(id, "calendar", strconv.FormatInt(e.GroupID, 10))
+		h.Hub.Notify(id, "calendar", g.Key())
 	}
 }
 

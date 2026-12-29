@@ -9,11 +9,11 @@
     <div class="flex items-end gap-3">
       {{if .Groups}}
       <form method="get" action="/calendar">
-        <label class="label" for="group">Group</label>
+        <label class="label" for="group">Calendar</label>
         <select class="input" id="group" name="group" onchange="this.form.submit()">
           {{$sel := .Selected}}
           {{range .Groups}}
-          <option value="{{.ID}}" {{if and $sel (eq .ID $sel.ID)}}selected{{end}}>{{.Name}}{{if .PatientName}} · {{.PatientName}}{{end}}</option>
+          <option value="{{.Key}}" {{if eq .Key $sel.Key}}selected{{end}}>{{.Name}}{{if .PatientName}} · {{.PatientName}}{{end}}</option>
           {{end}}
         </select>
       </form>
@@ -30,11 +30,12 @@
   {{end}}
 
   {{if .NoGroups}}
-  <div class="card text-center text-gray-500">
+  <div class="card text-center text-gray-500 no-print">
     {{if .User.IsStaffSide}}No groups yet. <a href="/groups" class="text-indigo-600 hover:underline">Create one</a> to start scheduling.
     {{else}}You're not part of any group yet. Your facility's staff will add you.{{end}}
+    In the meantime, here is the facility calendar.
   </div>
-  {{else}}
+  {{end}}
 
   <div class="grid grid-cols-1 lg:grid-cols-4 gap-6">
     <!-- Calendar -->
@@ -42,9 +43,9 @@
       <div class="flex items-center justify-between">
         <h2 class="text-xl font-semibold">{{.MonthLabel}}</h2>
         <div class="flex items-center gap-2 no-print">
-          <a class="btn-secondary py-1.5 px-3" href="/calendar?group={{.Selected.ID}}&y={{.PrevY}}&m={{.PrevM}}">←</a>
-          <a class="btn-secondary py-1.5 px-3" href="/calendar?group={{.Selected.ID}}">Today</a>
-          <a class="btn-secondary py-1.5 px-3" href="/calendar?group={{.Selected.ID}}&y={{.NextY}}&m={{.NextM}}">→</a>
+          <a class="btn-secondary py-1.5 px-3" href="/calendar?group={{.Selected.Key}}&y={{.PrevY}}&m={{.PrevM}}">←</a>
+          <a class="btn-secondary py-1.5 px-3" href="/calendar?group={{.Selected.Key}}">Today</a>
+          <a class="btn-secondary py-1.5 px-3" href="/calendar?group={{.Selected.Key}}&y={{.NextY}}&m={{.NextM}}">→</a>
         </div>
       </div>
 
@@ -56,8 +57,8 @@
       </div>
 
       <div id="calendar-grid" class="overflow-hidden rounded-xl border border-gray-200 bg-white print-border"
-           hx-get="/calendar?group={{.Selected.ID}}&y={{.Year}}&m={{.Month}}"
-           hx-trigger="calendar-changed[!detail.group || detail.group == '{{.Selected.ID}}'] from:body"
+           hx-get="/calendar?group={{.Selected.Key}}&y={{.Year}}&m={{.Month}}"
+           hx-trigger="calendar-changed[!detail.group || detail.group == '{{.Selected.Key}}'] from:body"
            hx-select="#calendar-grid" hx-select-oob="#recent-events" hx-swap="outerHTML">
         <div class="grid grid-cols-7 bg-gray-50 text-xs font-semibold text-gray-500">
           <div class="px-2 py-2 text-center">Sun</div>
@@ -98,8 +99,11 @@
       {{if .CanEdit}}
       <div class="card">
         <h2 class="text-lg font-semibold mb-3">Log / schedule</h2>
+        {{if .Selected.IsFacility}}
+        <p class="mb-3 text-xs text-gray-500">Facility events are visible to everyone in {{.Org.Name}} and don't send notifications.</p>
+        {{end}}
         <form method="post" action="/events" class="space-y-3">
-          <input type="hidden" name="group_id" value="{{.Selected.ID}}">
+          <input type="hidden" name="group_id" value="{{.Selected.Key}}">
           <div>
             <label class="label" for="title">Title</label>
             <input class="input" id="title" name="title" type="text" required placeholder="e.g. Physical therapy">
@@ -154,7 +158,7 @@
             <div class="flex flex-none items-center gap-2">
               <a href="/events/edit?event_id={{.ID}}" class="text-xs text-indigo-600 hover:underline">Edit</a>
               <form method="post" action="/events/delete"
-                    onsubmit="return confirm('Delete this event? The group will be notified.');">
+                    onsubmit="return confirm('Delete this event?{{if not $.Selected.IsFacility}} The group will be notified.{{end}}');">
                 <input type="hidden" name="event_id" value="{{.ID}}">
                 <button class="text-xs text-red-500 hover:underline" title="Delete" aria-label="Delete {{.Title}}">×</button>
               </form>
@@ -168,6 +172,5 @@
       </div>
     </div>
   </div>
-  {{end}}
 </div>
 {{end}}
