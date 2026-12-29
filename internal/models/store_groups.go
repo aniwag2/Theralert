@@ -146,6 +146,21 @@ func (s *Store) GroupRecipients(ctx context.Context, groupID int64) ([]User, err
 	return out, rows.Err()
 }
 
+// CalendarViewers returns the ids of everyone who can open a group's calendar:
+// the org's admins and staff, the patient, and the group's members.
+func (s *Store) CalendarViewers(ctx context.Context, orgID, groupID int64) ([]int64, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT id FROM users WHERE org_id = $1 AND role IN ('admin','staff')
+		 UNION
+		 SELECT patient_id FROM groups WHERE id = $2 AND org_id = $1 AND patient_id IS NOT NULL
+		 UNION
+		 SELECT user_id FROM group_members WHERE group_id = $2`, orgID, groupID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
+
 // DeleteGroup removes a group (events + memberships cascade).
 func (s *Store) DeleteGroup(ctx context.Context, orgID, id int64) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM groups WHERE id = $1 AND org_id = $2`, id, orgID)

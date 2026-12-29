@@ -72,6 +72,17 @@
         try {
           var es = new EventSource('/sse');
           es.addEventListener('notify', function (e) { toast(JSON.parse(e.data)); bumpBell(); });
+          // Pages that show a calendar listen for this and reload just that part.
+          function refreshCalendar(group) {
+            document.body.dispatchEvent(new CustomEvent('calendar-changed', { detail: { group: group } }));
+          }
+          es.addEventListener('calendar', function (e) { refreshCalendar(e.data); });
+          // Catch up on anything missed while the connection was down.
+          var dropped = false;
+          es.addEventListener('error', function () { dropped = true; });
+          es.addEventListener('open', function () {
+            if (dropped) { dropped = false; bumpBell(); refreshCalendar(''); }
+          });
         } catch (err) { /* ignore */ }
       }
     })();

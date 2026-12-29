@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"strconv"
 	"strings"
 
 	"github.com/aniwag2/theralert/internal/models"
@@ -90,6 +91,19 @@ func (h *Handlers) notifyGroup(ctx context.Context, e *models.Event, g *models.G
 				_ = h.Email.Send(to, subject, body)
 			}()
 		}
+	}
+}
+
+// refreshCalendars tells every open browser that can see this event's calendar
+// to reload it. It carries no event data and is not a notification, so mute
+// preferences don't apply.
+func (h *Handlers) refreshCalendars(ctx context.Context, e *models.Event) {
+	ids, err := h.Store.CalendarViewers(ctx, e.OrgID, e.GroupID)
+	if err != nil {
+		return
+	}
+	for _, id := range ids {
+		h.Hub.Notify(id, "calendar", strconv.FormatInt(e.GroupID, 10))
 	}
 }
 

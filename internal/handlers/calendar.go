@@ -106,6 +106,7 @@ func (h *Handlers) Calendar(w http.ResponseWriter, r *http.Request) {
 	data["MonthLabel"] = monthStart.Format("January 2006")
 	prev := monthStart.AddDate(0, 0, -1)
 	next := monthEnd
+	data["Year"], data["Month"] = year, month
 	data["PrevY"], data["PrevM"] = prev.Year(), int(prev.Month())
 	data["NextY"], data["NextM"] = next.Year(), int(next.Month())
 	data["Today"] = now
@@ -235,6 +236,7 @@ func (h *Handlers) CreateEvent(w http.ResponseWriter, r *http.Request) {
 
 	// Notify patient + family (in-app + email), honoring mute preferences.
 	h.notifyGroup(r.Context(), e, g, eventAdded)
+	h.refreshCalendars(r.Context(), e)
 
 	http.Redirect(w, r, redirect+"&flash="+urlEncode("Event added."), http.StatusSeeOther)
 }
@@ -304,6 +306,7 @@ func (h *Handlers) UpdateEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.notifyGroup(r.Context(), e, g, eventUpdated)
+	h.refreshCalendars(r.Context(), e)
 	http.Redirect(w, r, back+"&flash="+urlEncode("Event updated."), http.StatusSeeOther)
 }
 
@@ -320,5 +323,6 @@ func (h *Handlers) DeleteEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.notifyGroup(r.Context(), e, g, eventCancelled)
+	h.refreshCalendars(r.Context(), e)
 	http.Redirect(w, r, back+"&flash="+urlEncode("Event deleted."), http.StatusSeeOther)
 }
