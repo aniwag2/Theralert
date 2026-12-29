@@ -19,10 +19,15 @@ backed by PostgreSQL. No Node.js runtime in production.
   be removed), and delete the organization (guarded, type-to-confirm).
 - **Registration:** patients and family self-register with a facility code,
   optionally restricted to an allowed IP range.
-- **Groups:** a patient plus any number of family members.
+- **Groups:** a patient plus any number of family members, editable at any time.
 - **Events & calendar:** log activities in real time, schedule one-time future
-  events, and create weekly-recurring events. Color-coded categories (therapy,
-  activity, Dr. appointment) on a printable month calendar.
+  events, and create weekly-recurring events, then edit or delete them. Color-coded categories (therapy,
+  activity, Dr. appointment) on a printable month calendar that
+  updates live. A common facility calendar is visible to everyone and never
+  notifies.
+- **Requests:** family members send requests; admins approve or decline them with
+  an optional reply. Open requests from different people about the same patient
+  are marked as a possible conflict.
 - **Notifications:** TZ-correct email plus live in-app updates (a bell badge and
   toasts via Server-Sent Events), with per-user selective muting (everything, by
   category, or by group).

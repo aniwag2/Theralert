@@ -82,6 +82,12 @@ This document describes the Go rewrite of Theralert, which replaced an earlier N
 | FR-17 | Users can selectively mute notifications: everything, by category, or by group. | `mute_prefs`, `/notifications/mute` |
 | FR-18 | Users can change their password and delete their own account. | `/profile/*` |
 | FR-19 | Logging out redirects to `theralert.aniwaghray.com`. | `LOGOUT_URL` |
+| FR-20 | Staff edit groups: rename, change the patient, add or remove family members. | `/groups/update`, `/groups/members/remove` |
+| FR-21 | Staff edit events; the group is notified of edits and deletions. | `/events/edit`, `/events/update`, `/events/delete` |
+| FR-22 | Open calendars update without a page reload when an event changes. | SSE `calendar` event (§8.8) |
+| FR-23 | A common facility calendar, edited by staff, visible to everyone in the facility, never notifies. | `/calendar?group=facility`, `events.group_id IS NULL` |
+| FR-24 | Family members send requests that admins approve or decline. | `/requests` |
+| FR-25 | Open requests about the same patient are shown together and marked as a possible conflict when they come from different people. The admin decides. | `groupPending` |
 | NFR-01 | No personal medical information is stored. | Schema design (§8.17) |
 
 ### 1.3 Quality goals
@@ -309,12 +315,12 @@ flowchart TB
 
 ### 5.3 Package reference
 
-#### `cmd/server` — composition root (`main.go`, 117 LOC)
+#### `cmd/server` — composition root (`main.go`, 129 LOC)
 
 - Loads `config.Config`; exits with `log.Fatalf` on any configuration error (fail fast).
 - Opens the pgx pool (`db.Connect`) and applies migrations (`db.Migrate`).
 - Constructs every dependency exactly once: `models.Store`, `auth.Manager`, `web.Renderer`, `realtime.Hub`, `email.Sender`, and the `handlers.Handlers` struct that holds them (constructor injection by struct).
-- Builds the chi router, global middleware, the embedded static file server and four route tiers (public, authenticated, staff/admin, admin). See Appendix A.
+- Builds the chi router, global middleware, the embedded static file server and five route tiers (public, authenticated, staff/admin, requests, admin). See Appendix A.
 - Starts `http.Server{Addr, Handler, ReadHeaderTimeout: 10s}` with `ListenAndServe`.
 
 #### `internal/config` — configuration (`config.go`, 120 LOC)
@@ -324,14 +330,14 @@ flowchart TB
 - Validates: `SESSION_SECRET` and `DATABASE_URL` are required; `TZ` must be a valid IANA zone; every `ALLOWED_CIDRS` entry must parse (bare IPs become `/32` or `/128`).
 - `RegistrationAllowed(ip)` returns `true` when the allowlist is empty, otherwise checks CIDR membership.
 
-#### `internal/db` — database access foundation (`db.go`, 61 LOC; `migrations/0001_init.sql`, 75 LOC)
+#### `internal/db` — database access foundation (`db.go`, 61 LOC; `migrations/*.sql`, 96 LOC)
 
 - `Connect(ctx, url)` creates a `pgxpool.Pool` and pings it. Pool size uses pgx defaults (`max(4, runtime.NumCPU())` connections) unless `pool_max_conns` is added to `DATABASE_URL`.
 - `Migrate(ctx)` reads every embedded `migrations/*.sql` file in lexical order and executes it. Migrations are idempotent (`IF NOT EXISTS`), so they run on every startup. There is no migration-version table (see TD-04).
 
-#### `internal/models` — entities and the Store (5 files, 565 LOC)
+#### `internal/models` — entities and the Store (6 files, 748 LOC)
 
-- `models.go`: plain structs `Organization`, `User` (with `IsStaffSide()` = admin or staff), `Group`, `Event`, `Notification`. Nullable columns map to pointer fields (`*int64`, `*time.Time`).
+- `models.go`: plain structs `Organization`, `User` (with `IsStaffSide()` = admin or staff), `Group`, `Event`, `Request`, `Notification`. Nullable columns map to pointer fields (`*int64`, `*time.Time`).
 - `Store` wraps the pool and is the only place SQL is written (repository pattern). Every query uses positional parameters (`$1…`). `pgx.ErrNoRows` is translated to the sentinel `models.ErrNotFound`.
 - `IsMuted(prefs, category, groupID)` is a pure function implementing mute precedence (§8.9).
 - Full method list: §5.6.
@@ -347,11 +353,11 @@ flowchart TB
   - `RequireRole(roles...)`: middleware factory; responds `403 Forbidden` if the user's role is not allowed.
 - `UserFrom(ctx)` returns the current `*models.User` or `nil`.
 
-#### `internal/handlers` — HTTP handlers (7 files, 1,022 LOC)
+#### `internal/handlers` — HTTP handlers (8 files, 1,404 LOC)
 
 - `Handlers` struct holds `Cfg`, `Store`, `Auth`, `View`, `Hub`, `Email`, `Loc`. Each route handler is a method on `*Handlers`.
 - `view(r)` builds the common template data map (`User`, `Org`, `Unread`).
-- Files: `handlers.go` (onboarding, auth, dashboard, admin users, profile, clock, SSE), `admin.go` (role change, org deletion), `groups.go`, `calendar.go` (calendar, events, recurrence), `notify.go` (fan-out and email body), `notifications_handlers.go` (feed, badge, mutes), `util.go` (`slugify`, `urlEncode`).
+- Files: `handlers.go` (onboarding, auth, dashboard, admin users, profile, clock, SSE), `admin.go` (role change, org deletion), `groups.go`, `calendar.go` (calendar, events, recurrence), `notify.go` (fan-out, delivery, calendar refresh and email body), `requests.go` (family requests), `notifications_handlers.go` (feed, badge, mutes), `util.go` (`slugify`, `urlEncode`).
 - Full catalogue: §5.5.
 
 #### `internal/realtime` — SSE hub (`hub.go`, 83 LOC)
@@ -366,7 +372,7 @@ flowchart TB
 - `Enabled()` is false when `SMTP_HOST` is empty; `Send` is then a no-op.
 - `Send(to, subject, htmlBody)` builds an RFC 5322 message with `From`, `To`, `Subject`, `Date` (in the configured timezone), MIME headers and an HTML body, and calls `smtp.SendMail`. `net/smtp` upgrades with STARTTLS when the server offers it, and `PlainAuth` refuses to send credentials over an unencrypted connection to a non-localhost server.
 
-#### `web` — presentation (`render.go`, 109 LOC; 11 templates; static assets)
+#### `web` — presentation (`render.go`, 109 LOC; 13 templates; static assets)
 
 - `//go:embed templates/*.html` and `//go:embed static` compile the UI into the binary.
 - `NewRenderer(loc)` parses `layout.html` together with each page template into a separate template set per page, and registers two template functions: `cssURL` (stylesheet URL plus FNV-32a hash of `app.css`) and `tfmt` (format a time in the configured zone).
@@ -416,10 +422,15 @@ Rules that the code follows:
 | `DeleteAccount` | handlers.go | `POST /profile/delete` | `CountAdmins` | deletes user (cascade) | `409` if last admin; `303` → `LOGOUT_URL` |
 | `Groups` | groups.go | `GET /groups` | `GroupsForOrg`, `GroupMembers` (per group), `UsersByOrg(patient)` | — | `groups` |
 | `CreateGroup` | groups.go | `POST /groups` | `UserByID`, `UserByEmail` | group, memberships | `303` → `/groups?flash|error=…` |
+| `UpdateGroup` | groups.go | `POST /groups/update` | `GroupByID`, `UserByID`, `UserByEmail` | group, memberships | `303` → `/groups?flash\|error=…` |
+| `RemoveMember` | groups.go | `POST /groups/members/remove` | — | deletes membership | `303` → `/groups?flash\|error=…` |
 | `DeleteGroup` | groups.go | `POST /groups/delete` | — | deletes group (cascade) | `303` → `/groups?flash=…` |
 | `Calendar` | calendar.go | `GET /calendar` | `GroupsForOrg` or `GroupsForUser`, `EventsForCalendar`, `RecentEvents` | — | `calendar` |
 | `CreateEvent` | calendar.go | `POST /events` | `GroupByID` | event, notifications | `303` → `/calendar?group=…` |
-| `DeleteEvent` | calendar.go | `POST /events/delete` | — | deletes event (cascade) | `303` → `/calendar?group=…` |
+| `EditEventForm` / `UpdateEvent` | calendar.go | `GET /events/edit`, `POST /events/update` | `EventByID`, `GroupByID` | event, notifications | `event_edit`; `303` → `/calendar?group=…` |
+| `DeleteEvent` | calendar.go | `POST /events/delete` | `EventByID`, `GroupByID` | deletes event (cascade), notifications | `303` → `/calendar?group=…` |
+| `Requests` / `CreateRequest` | requests.go | `GET/POST /requests` | `PendingRequests`, `DecidedRequests` or `RequestsByUser`, `UserInGroup` | request, notifications to admins | `requests`; `303` → `/requests?flash\|error=…` |
+| `DecideRequest` | requests.go | `POST /requests/decide` | — | request status, notification to sender | `303` → `/requests?flash\|error=…` |
 | `Notifications` | notifications_handlers.go | `GET /notifications` | `NotificationsForUser(50)`, `MutePrefs`, `GroupsForUser` | — | `notifications` |
 | `NotifCount` | notifications_handlers.go | `GET /notifications/count` | `UnreadCount` | — | badge HTML fragment (empty, `1`–`9`, or `9+`) |
 | `MarkRead` | notifications_handlers.go | `POST /notifications/read` | — | `notifications.read_at` | `303` → `/notifications` |
@@ -445,24 +456,33 @@ Rules that the code follows:
 | `CountAdmins` | SELECT count | users | **yes** | last-admin guard |
 | `DeleteOrganization` | DELETE | organizations (+cascades) | by id (own org) | `DeleteOrg` |
 | `CreateGroup` | INSERT … RETURNING | groups | `org_id` set explicitly | `CreateGroup` |
-| `AddGroupMember` | INSERT … ON CONFLICT DO NOTHING | group_members | via group | `CreateGroup` |
-| `GroupByID` | SELECT + LEFT JOIN users | groups, users | **yes** | `CreateEvent` |
+| `AddGroupMember` | INSERT … ON CONFLICT DO NOTHING | group_members | via group | `CreateGroup`, `UpdateGroup` |
+| `UpdateGroup` | UPDATE | groups | **yes** | `UpdateGroup` |
+| `RemoveGroupMember` | DELETE … USING groups | group_members | **yes** | `RemoveMember` |
+| `GroupByID` | SELECT + LEFT JOIN users | groups, users | **yes** | event handlers, `UpdateGroup` |
 | `GroupsForOrg` | SELECT + LEFT JOIN | groups, users | **yes** | `Groups`, `Calendar` |
 | `GroupsForUser` | SELECT DISTINCT + joins | groups, users, group_members | by membership | `Calendar`, `Notifications`, `SetMutes` |
 | `GroupMembers` | SELECT + JOIN | users, group_members | via group | `Groups` |
 | `GroupRecipients` | SELECT … UNION | users, groups, group_members | via group | `notifyGroup` |
+| `CalendarViewers` | SELECT … UNION | users, groups, group_members | **yes** | `refreshCalendars` |
 | `DeleteGroup` | DELETE | groups (+cascades) | **yes** | `DeleteGroup` |
-| `UserInGroup` | SELECT EXISTS … UNION | groups, group_members | via group | currently unused |
+| `UserInGroup` | SELECT EXISTS … UNION | groups, group_members | via group | `CreateRequest` |
 | `CreateEvent` | INSERT … RETURNING | events | `org_id` set explicitly | `CreateEvent` |
-| `EventsForCalendar` | SELECT (window + all weekly) | events | via authorized group | `Calendar` |
-| `RecentEvents` | SELECT … ORDER BY created_at DESC LIMIT | events | via authorized group | `Calendar` |
+| `EventsForCalendar` | SELECT (window + all weekly) | events | **yes** | `Calendar` |
+| `RecentEvents` | SELECT … ORDER BY created_at DESC LIMIT | events | **yes** | `Calendar` |
+| `EventByID` | SELECT | events | **yes** | edit, update, delete |
+| `UpdateEvent` | UPDATE | events | **yes** | `UpdateEvent` |
 | `DeleteEvent` | DELETE | events (+cascades) | **yes** | `DeleteEvent` |
-| `CreateNotification` | INSERT … RETURNING | notifications | `org_id` set explicitly | `notifyGroup` |
+| `CreateNotification` | INSERT … RETURNING | notifications | `org_id` set explicitly | `deliver` |
 | `NotificationsForUser` | SELECT … LIMIT | notifications | by user | `Notifications` |
 | `UnreadCount` | SELECT count | notifications | by user | `view`, `NotifCount` |
 | `MarkAllRead` | UPDATE | notifications | by user | `MarkRead` |
-| `MutePrefs` | SELECT | mute_prefs | by user | `notifyGroup`, `Notifications` |
+| `MutePrefs` | SELECT | mute_prefs | by user | `notifyGroup`, `notifyRequest`, `Notifications` |
 | `SetMute` | INSERT … ON CONFLICT DO UPDATE | mute_prefs | by user | `SetMutes` |
+| `CreateRequest` | INSERT | requests | `org_id` set explicitly | `CreateRequest` |
+| `PendingRequests` / `DecidedRequests` | SELECT + joins | requests, users, groups | **yes** | `Requests` (admin) |
+| `RequestsByUser` | SELECT + joins | requests, users, groups | by user | `Requests` (family) |
+| `DecideRequest` | UPDATE … WHERE status = `pending` | requests | **yes** | `DecideRequest` |
 
 ### 5.7 Presentation layer
 
@@ -477,8 +497,10 @@ Rules that the code follows:
 | `register.html` | patients, family | Facility code, name, email, role (patient/family), password with policy hint. |
 | `dashboard.html` | all | Staff: cards linking to Groups, Calendar, Admin (admins). Patient/family: cards linking to Calendar and Notifications. |
 | `admin.html` | admins | Create-staff form; people table with role badges and Make admin / Demote to staff actions; Danger-zone org deletion. |
-| `groups.html` | staff, admins | Create-group form (name, patient dropdown, family emails); group cards with members, calendar link, delete. |
-| `calendar.html` | all | Group selector, month navigation, legend, 7-column month grid with color-coded occurrences (↻ marks weekly), print button; staff sidebar with the event form; recent events list (delete for staff). |
+| `groups.html` | staff, admins | Create-group form (name, patient dropdown, family emails); group cards with members (× removes one), an edit form, calendar link, delete. |
+| `event_edit.html` | staff, admins | Edit or delete one event. |
+| `requests.html` | admins, family | Family: request form and own requests. Admins: pending requests grouped by patient (possible conflicts marked), approve/decline with a note, recently decided. |
+| `calendar.html` | all | Calendar selector (groups plus the facility calendar), month navigation, legend, 7-column month grid with color-coded occurrences (↻ marks weekly), print button; staff sidebar with the event form; recent events list (edit and delete for staff; staff can also click an event in the grid). |
 | `notifications.html` | all | Feed with unread markers, Mark all read, mute checkboxes. |
 | `profile.html` | all | Account details, change password, delete account. |
 
@@ -490,9 +512,10 @@ Rules that the code follows:
 |---|---|---|---|---|
 | Nav: Dashboard, Calendar, Profile, bell, clock | ✓ | ✓ | ✓ | ✓ |
 | Nav: Groups | ✓ | ✓ | — | — |
+| Nav: Requests | ✓ (decide) | — | — | ✓ (send) |
 | Nav: Admin | ✓ | — | — | — |
-| Calendar: group selector scope | all org groups | all org groups | own groups | own groups |
-| Calendar: event form and delete buttons | ✓ | ✓ | — | — |
+| Calendar: group selector scope | all org groups + facility | all org groups + facility | own groups + facility | own groups + facility |
+| Calendar: event form, edit and delete | ✓ | ✓ | — | — |
 | Notifications feed and mutes | ✓ (usually empty) | ✓ (usually empty) | ✓ | ✓ |
 
 ---
@@ -514,7 +537,7 @@ sequenceDiagram
     M->>D: Connect(ctx, DATABASE_URL)
     D->>PG: open pool, Ping
     M->>D: Migrate(ctx)
-    D->>PG: exec embedded 0001_init.sql (IF NOT EXISTS)
+    D->>PG: exec embedded migrations/*.sql (safe to repeat)
     M->>M: NewStore, auth.NewManager, realtime.NewHub, email.New
     M->>R: NewRenderer(Location)
     R->>R: parse layout + each page, hash app.css (FNV-32a)
@@ -653,13 +676,14 @@ sequenceDiagram
         alt muted (all, category or this group)
             A->>A: skip recipient
         else not muted
-            A->>DB: INSERT notifications (message)
-            A->>H: Notify(user, "notify", message)
-            H-->>F: event: notify / data: "Therapy: PT — Tue Jun 9 at 9:00 AM EDT"
+            A->>DB: INSERT notifications (message, details)
+            A->>H: Notify(user, "notify", JSON)
+            H-->>F: event: notify / data: JSON with message and details
             A-)G: go Send(email, subject, html)
             G->>M: SMTP (STARTTLS, AUTH, MAIL, RCPT, DATA)
         end
     end
+    A->>H: Notify(every viewer of this calendar, "calendar", key)
     A-->>S: 303 → /calendar?group=…&flash=Event+added.
     F->>F: toast for 8 s, htmx GET /notifications/count → badge
 ```
@@ -669,7 +693,7 @@ Key properties:
 - The database writes for the event and the notification rows, and the in-memory SSE push, happen **inside the request**. The cost is `1 + 2N` database round-trips for `N` recipients.
 - Email is sent in a **separate goroutine per recipient**; SMTP failures are ignored and never affect the staff member's response.
 - The persisted notification row is the source of truth; the SSE push is a best-effort accelerator. A user without an open tab sees the item in the bell badge (polled every 20 s) and on `/notifications`.
-- Notifications are sent **once, when the event is created**. There are no reminders when a scheduled or recurring event actually occurs (see §12.4).
+- Notifications are sent when an event is **created, edited or deleted**, not when it takes place. There are no reminders when a scheduled or recurring event actually occurs (see §12.4).
 
 ### 6.7 Live notification stream (SSE lifecycle)
 
@@ -709,7 +733,7 @@ flowchart TB
     a["GET /calendar?group=&y=&m="] --> b{"staff side?"}
     b -->|yes| c["GroupsForOrg(org)"]
     b -->|no| d["GroupsForUser(user)"]
-    c --> e["selected = requested group if it is in the allowed list, else the first"]
+    c --> e["list = groups + facility calendar<br/>selected = requested one if it is in the list, else the first"]
     d --> e
     e --> f["month from y and m, default current month in TZ"]
     f --> g["grid = Sunday on/before the 1st up to the Sunday after month end"]
@@ -722,8 +746,8 @@ flowchart TB
 
 - The grid always contains whole weeks (4–6 rows).
 - `time.AddDate(0, 0, 7)` operates on wall-clock time in the configured location, so a weekly 9:00 AM session stays at 9:00 AM across daylight-saving transitions.
-- Authorization is implicit: the selected group is always drawn from the list the user is allowed to see, so requesting another tenant's group ID silently falls back to the user's first group.
-- Weekly series have no end date and no per-occurrence exceptions; deleting the event removes the entire series.
+- Authorization is implicit: the selected group is always drawn from the list the user is allowed to see, so requesting another tenant's group ID silently falls back to the first calendar in the list.
+- Weekly series have no end date and no per-occurrence exceptions; editing or deleting the event affects the entire series.
 
 ### 6.9 Admin role change and the last-admin guard
 
@@ -881,11 +905,14 @@ erDiagram
     USERS |o--o{ GROUPS : "created (staff_id)"
     GROUPS ||--o{ GROUP_MEMBERS : has
     USERS ||--o{ GROUP_MEMBERS : "belongs to"
-    GROUPS ||--o{ EVENTS : schedules
+    GROUPS |o--o{ EVENTS : schedules
     USERS |o--o{ EVENTS : "created_by"
     USERS ||--o{ NOTIFICATIONS : receives
     EVENTS |o--o{ NOTIFICATIONS : triggers
     USERS ||--o{ MUTE_PREFS : sets
+    ORGANIZATIONS ||--o{ REQUESTS : owns
+    USERS ||--o{ REQUESTS : sends
+    GROUPS |o--o{ REQUESTS : "is about"
 
     ORGANIZATIONS {
         bigserial id PK
@@ -935,6 +962,7 @@ erDiagram
         bigint user_id FK
         bigint event_id FK
         text message
+        text details
         timestamptz read_at
         timestamptz created_at
     }
@@ -943,6 +971,19 @@ erDiagram
         text scope PK
         boolean muted
     }
+    REQUESTS {
+        bigserial id PK
+        bigint org_id FK
+        bigint group_id FK
+        bigint user_id FK
+        text title
+        text details
+        text status
+        text admin_note
+        bigint decided_by FK
+        timestamptz decided_at
+        timestamptz created_at
+    }
 ```
 
 | Entity | Meaning |
@@ -950,8 +991,9 @@ erDiagram
 | Organization | A facility (tenant). Identified publicly by its **facility code** (`slug`), which patients and family type when registering. |
 | User | A person with exactly one role in exactly one organization: `admin`, `staff`, `patient` or `family`. "Staff side" = admin or staff. |
 | Group | The circle of people around one patient: the patient, family members (via `group_members`) and the staff member who created it. |
-| Event | An item on a group's calendar: a logged activity (start = now), a one-time future event, or a weekly recurring series. |
-| Notification | A per-recipient message produced when an event is created; unread until the user marks all read. |
+| Event | An item on a group's calendar: a logged activity (start = now), a one-time future event, or a weekly recurring series. An event without a group is on the facility calendar. |
+| Request | Something a family member asks the admins for: pending, approved or declined. |
+| Notification | A per-recipient message produced when an event or request changes; unread until the user marks all read. |
 | Mute preference | A per-user switch that suppresses notifications for a scope. |
 
 ### 8.2 Data dictionary
@@ -997,13 +1039,13 @@ erDiagram
 | `group_id` | BIGINT | PK part, FK → groups ON DELETE CASCADE | |
 | `user_id` | BIGINT | PK part, FK → users ON DELETE CASCADE | Family member (any user of the same organization is technically accepted). |
 
-**`events`** — indexes `idx_events_group (group_id)`, `idx_events_starts (starts_at)`
+**`events`** — indexes `idx_events_group (group_id)`, `idx_events_starts (starts_at)`, `idx_events_facility (org_id) WHERE group_id IS NULL`
 
 | Column | Type | Constraints / default | Purpose |
 |---|---|---|---|
 | `id` | BIGSERIAL | PK | |
 | `org_id` | BIGINT | NOT NULL, FK → organizations ON DELETE CASCADE | Tenant (denormalized for scoped deletes). |
-| `group_id` | BIGINT | NOT NULL, FK → groups ON DELETE CASCADE | Owning group. |
+| `group_id` | BIGINT | nullable, FK → groups ON DELETE CASCADE | Owning group; NULL = the facility calendar (0 in Go). |
 | `category` | TEXT | NOT NULL, default `'activity'`, CHECK in (`therapy`,`activity`,`appointment`) | Drives color and mute scope. |
 | `title` | TEXT | NOT NULL | Required in the UI. |
 | `description` | TEXT | NOT NULL, default `''` | Optional details. Free text — see the privacy note in §2.3. |
@@ -1020,8 +1062,9 @@ erDiagram
 | `id` | BIGSERIAL | PK | |
 | `org_id` | BIGINT | NOT NULL, FK → organizations ON DELETE CASCADE | Tenant. |
 | `user_id` | BIGINT | NOT NULL, FK → users ON DELETE CASCADE | Recipient. |
-| `event_id` | BIGINT | FK → events ON DELETE CASCADE, nullable | Source event; deleting an event removes its notifications. |
+| `event_id` | BIGINT | FK → events ON DELETE CASCADE, nullable | Source event; deleting an event removes its notifications. NULL for cancellations and requests. |
 | `message` | TEXT | NOT NULL | Pre-rendered single-line text with the time in the configured zone. |
+| `details` | TEXT | NOT NULL, default `''` | Copy of the event's details, the request's details or the admin's note. |
 | `read_at` | TIMESTAMPTZ | nullable | NULL = unread. |
 | `created_at` | TIMESTAMPTZ | NOT NULL, default `now()` | Feed ordering. |
 
@@ -1033,13 +1076,27 @@ erDiagram
 | `scope` | TEXT | PK part | `all`, `therapy`, `activity`, `appointment`, or `group:<id>`. |
 | `muted` | BOOLEAN | NOT NULL, default `true` | Saving the form writes a row for every known scope with true/false. |
 
+**`requests`** — indexes `idx_requests_org (org_id, status, created_at)`, `idx_requests_user (user_id, created_at DESC)`
+
+| Column | Type | Constraints / default | Purpose |
+|---|---|---|---|
+| `id` | BIGSERIAL | PK | |
+| `org_id` | BIGINT | NOT NULL, FK → organizations ON DELETE CASCADE | Tenant. |
+| `group_id` | BIGINT | nullable, FK → groups ON DELETE SET NULL | Group the request is about, if any. |
+| `user_id` | BIGINT | NOT NULL, FK → users ON DELETE CASCADE | Family member who sent it. |
+| `title`, `details` | TEXT | NOT NULL | At most 120 and 2,000 characters (checked in `CreateRequest`). |
+| `status` | TEXT | NOT NULL, default `'pending'`, CHECK in (`pending`,`approved`,`declined`) | Can only be decided once. |
+| `admin_note` | TEXT | NOT NULL, default `''` | Reply shown to the sender. |
+| `decided_by`, `decided_at` | BIGINT, TIMESTAMPTZ | nullable; FK → users ON DELETE SET NULL | Who decided, and when. |
+| `created_at` | TIMESTAMPTZ | NOT NULL, default `now()` | Queue order (oldest first). |
+
 ### 8.3 Referential integrity and deletion semantics
 
 | When this is deleted… | …these are deleted (CASCADE) | …these are kept with NULL (SET NULL) |
 |---|---|---|
-| Organization | users, groups, events, notifications (and transitively group_members, mute_prefs) | — |
-| User | group_members rows, notifications, mute_prefs | `groups.patient_id`, `groups.staff_id`, `events.created_by` |
-| Group | group_members, events (and their notifications) | — |
+| Organization | users, groups, events, notifications, requests (and transitively group_members, mute_prefs) | — |
+| User | group_members rows, notifications, mute_prefs, requests they sent | `groups.patient_id`, `groups.staff_id`, `events.created_by`, `requests.decided_by` |
+| Group | group_members, events (and their notifications) | `requests.group_id` |
 | Event | notifications for that event | — |
 
 These rules are what make account deletion reliable (the previous MySQL schema used `ON DELETE RESTRICT`, which made deleting any user who belonged to a group fail).
@@ -1083,14 +1140,18 @@ Authorization is role-based (RBAC) at the route level, combined with tenant and 
 | Public (`/`, `/login`, `/register`, `/signup`, `/setup`, `/logout`, `/clock`, `/static/*`) | none | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Authenticated (`/dashboard`, `/profile*`, `/calendar`, `/sse`, `/notifications*`) | `RequireAuth` | ✓ | ✓ | ✓ | ✓ | 303 → /login |
 | Staff side (`/groups*`, `/events*`) | `RequireAuth` + `RequireRole(admin, staff)` | ✓ | ✓ | 403 | 403 | 303 → /login |
+| Requests (`/requests*`) | `RequireAuth` + `RequireRole` per route | view, decide | 403 | 403 | view own, send | 303 → /login |
 | Admin (`/admin*`) | `RequireAuth` + `RequireRole(admin)` | ✓ | 403 | 403 | 403 | 303 → /login |
 
 **Data-level rules inside handlers**
 
 | Action | Additional rule |
 |---|---|
-| View calendar | Staff side: any group in their organization. Patient/family: only groups where they are the patient or a member. |
-| Create event | Group must belong to the actor's organization (`GroupByID` with `org_id`). |
+| View calendar | Staff side: any group in their organization. Patient/family: only groups where they are the patient or a member. Everyone: their own facility's calendar. |
+| Create event | Group must belong to the actor's organization (`GroupByID` with `org_id`), or be the facility calendar. |
+| Edit event / group, remove member | Loaded or changed with `org_id` in the SQL. |
+| Send request | A chosen group must be one the sender belongs to. |
+| Decide request | SQL includes `org_id` and `status = 'pending'`. |
 | Delete event / group | SQL includes `org_id`. |
 | Change role | Target must be in the actor's organization and be staff or admin; last admin cannot be demoted. |
 | Delete own account | Last admin cannot delete themselves. |
@@ -1115,14 +1176,16 @@ This design fixed the earlier bug where emails showed a later time than intended
 | Clock | HTMX `hx-get` with `hx-trigger="load, every 1s"`, swap `innerHTML` | every second per tab | `GET /clock` |
 | Notification badge | HTMX `hx-trigger="load, every 20s"`; also refreshed immediately after each live toast via `htmx.ajax` | every 20 s per tab | `GET /notifications/count` |
 | Live alerts | Inline script opens `new EventSource('/sse')`; on `notify` it shows a toast (text via `textContent`, removed after 8 s) and refreshes the badge | push | `GET /sse` |
+| Live calendar | On `calendar`, the layout script fires a `calendar-changed` DOM event; the grid re-fetches its page with HTMX and swaps only the grid and the Recent list, so a half-filled event form is kept. Also runs after the stream reconnects. | push | `GET /sse`, `GET /calendar` |
 
 SSE was preferred over WebSockets because the traffic is strictly server-to-browser, works over ordinary HTTP through proxies, needs no extra library, and reconnects automatically (ADR-009).
 
 ### 8.9 Notifications and muting
 
-- **Trigger:** creation of any event (logged now, one-time, or weekly) in a group.
+- **Trigger:** creating, editing or deleting any event in a group. Saving without changes sends nothing. Facility calendar events never notify.
+- **Requests:** a new request notifies every admin and a decision notifies the sender, through the same channels; only `all` mutes them.
 - **Recipients:** the group's patient plus all `group_members` (`GroupRecipients`, a `UNION` so a person is not notified twice). Staff are not notified.
-- **Message:** `"<Category label>: <Title> — <Mon Jan 2 at 3:04 PM MST>[ (repeats weekly)]"`. Category labels: Therapy, Activity, Dr. appointment.
+- **Message:** `"<Category label>: <Title> — <Mon Jan 2 at 3:04 PM MST>[ (repeats weekly)]"`. Edits and deletions start with `Updated:` or `Cancelled:`, and name the weekday for weekly events. The event's details are stored next to the message and shown in the toast and the feed. Category labels: Therapy, Activity, Dr. appointment.
 - **Channels per non-muted recipient:**
   1. Persisted row in `notifications` (source of truth for the feed and badge).
   2. Live SSE `notify` event to every open tab of that user.
@@ -1135,7 +1198,7 @@ SSE was preferred over WebSockets because the traffic is strictly server-to-brow
 
 - **Server-side rendering:** each page is a Go template that defines `title` and `content` blocks and is composed with `layout.html`. Data is passed as a `map[string]any` built from `view(r)` plus page-specific keys.
 - **Escaping:** `html/template` escapes contextually (HTML text, attributes, URLs, JS), which is the primary XSS control. The only hand-built HTML (email body, badge) escapes user text with `html.EscapeString` or contains no user text.
-- **HTMX:** used for small fragment swaps (clock, badge). Forms are ordinary full-page POSTs, which keeps the app working without JavaScript except for live features.
+- **HTMX:** used for small fragment swaps (clock, badge, calendar). Forms are ordinary full-page POSTs, which keeps the app working without JavaScript except for live features.
 - **Tailwind CSS:** compiled from `web/static/css/input.css` with `tailwind.theralert.config.js` (content glob `./web/templates/**/*.html`, `@tailwindcss/forms` plugin). Component classes: `.btn`, `.btn-primary`, `.btn-secondary`, `.btn-danger`, `.input`, `.label`, `.card`. Theme colors: `therapy` `#2563eb` (blue), `activity` `#16a34a` (green), `appointment` `#db2777` (pink); the same hex values are used in emails.
 - **Printing:** `@media print` hides the navigation and every `.no-print` element, removes page padding, and forces `print-color-adjust: exact` so category colors print.
 - **Cache busting:** at startup the renderer hashes the embedded `app.css` (FNV-32a) and every page links `/static/css/app.css?v=<hash>`. A rebuild that changes CSS changes the URL, so browsers never apply stale styles (ADR-016).
@@ -1154,10 +1217,10 @@ SSE was preferred over WebSockets because the traffic is strictly server-to-brow
 | Event recurrence | Anything other than `weekly` becomes `none`. | `CreateEvent` |
 | Event title | Required. | `CreateEvent` |
 | Event time | `datetime-local` parsed in the configured zone; invalid → error redirect. | `CreateEvent` |
-| Family emails | Split on commas, semicolons, whitespace and newlines; unknown or other-tenant emails are skipped and reported. | `CreateGroup` |
+| Family emails | Split on commas, semicolons, whitespace and newlines; unknown or other-tenant emails are skipped and reported. | `CreateGroup`, `UpdateGroup` |
 | Numeric ids | `strconv.ParseInt`; parse failures become 0, which matches nothing. | various |
 
-No server-side maximum lengths are enforced on text fields (see TD-09).
+Except for requests, no server-side maximum lengths are enforced on text fields (see TD-09).
 
 ### 8.12 Error handling and user feedback
 
@@ -1165,13 +1228,12 @@ No server-side maximum lengths are enforced on text fields (see TD-09).
 - **Panics** are converted to `500` responses by chi's `Recoverer`, so one bad request cannot crash the process.
 - **Post/Redirect/Get:** successful mutations answer `303 See Other` to a GET page, so refreshing never re-submits a form. Outcome messages travel in `?flash=` (success) and `?error=` (failure) query parameters and are rendered by the target page.
 - **Validation failures on forms** re-render the same page with an inline error and the previously entered (non-secret) values, using an appropriate status (`400`, `401`, `403`, `409`).
-- **Known defect:** `/calendar` does not read `flash`/`error`, so "Event added.", "Event deleted.", "Title is required." and "Invalid date/time." are not shown (D-2).
 
 ### 8.13 Persistence and schema migration
 
 - SQL is written by hand and executed with pgx; there is no ORM (ADR-006).
 - Migrations are SQL files embedded with `//go:embed migrations/*.sql` and executed in filename order at every startup. They are written to be idempotent (`CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`).
-- There is one migration (`0001_init.sql`) and no record of applied versions. Future changes that alter existing tables (`ALTER TABLE`, data backfills) need either strictly idempotent SQL or a migration tool with a version table (TD-04, ADR-015).
+- There are four migrations (`0001_init.sql` to `0004_requests.sql`) and no record of applied versions. Future changes that alter existing tables (`ALTER TABLE`, data backfills) need either strictly idempotent SQL or a migration tool with a version table (TD-04, ADR-015).
 - Transactions are not used; each statement autocommits (TD-07).
 
 ### 8.14 Concurrency model
@@ -1202,7 +1264,8 @@ Templates are parsed once at startup and are safe for concurrent execution. Maps
 
 - The schema has no medical fields; the only personal data is name, email and the people's group relationships and schedules.
 - Users can delete their own accounts; organizations can be deleted in full.
-- Emails contain only the event's category, title, time and description.
+- Emails contain only the event's category, title, time and description, or a request's text and reply.
+- The request form asks family members not to include medical information.
 - Risk: free-text titles and descriptions could be used to record clinical details. Recommended controls are staff guidance and a UI hint (R-07).
 
 ---
@@ -1305,7 +1368,7 @@ Each decision record states the context, the decision, the alternatives consider
 
 - **Decision:** Run every embedded `.sql` file on boot; statements use `IF NOT EXISTS`.
 - **Alternatives:** goose, golang-migrate, Atlas.
-- **Consequences:** + zero tooling, database always initialized. − no version history; destructive or `ALTER` migrations need care. Revisit before the first schema change (TD-04).
+- **Consequences:** + zero tooling, database always initialized. − no version history; destructive or `ALTER` migrations need care. Migrations 0002 and 0003 alter tables with statements that are safe to repeat (TD-04).
 
 ### ADR-016 — Content-hash cache busting for the stylesheet
 
@@ -1339,7 +1402,7 @@ Each decision record states the context, the decision, the alternatives consider
 
 - **Decision:** After every successful mutation, redirect with `303` and pass a message in `?flash=` or `?error=`.
 - **Alternatives:** flash messages stored in the session cookie.
-- **Consequences:** + no server state, refresh-safe. − messages are visible and editable in the URL (content spoofing, S-07); each target page must remember to read them (D-2).
+- **Consequences:** + no server state, refresh-safe. − messages are visible and editable in the URL (content spoofing, S-07); each target page must remember to read them (as D-2 showed).
 
 ---
 
@@ -1497,14 +1560,14 @@ flowchart LR
 | ID | Defect | Impact | Fix |
 |---|---|---|---|
 | D-1 | **Fixed.** `docker-compose.yml` did not pass `SIGNUP_OPEN` to the container. | Self-serve signup could not be closed in Docker deployments. | `SIGNUP_OPEN: ${SIGNUP_OPEN:-true}` is now in the `theralert` service environment. |
-| D-2 | `Calendar` handler does not read `flash`/`error` query parameters although `calendar.html` renders them. | No confirmation after adding/deleting events; validation errors ("Title is required.", "Invalid date/time.") are invisible. | Read both parameters in `Calendar` like the other pages do. |
+| D-2 | **Fixed.** The `Calendar` handler did not read the `flash`/`error` query parameters. | No confirmation after adding or deleting events; validation errors were invisible. | `Calendar` now reads both, like the other pages. |
 | D-3 | Session codec max-age (30 days) differs from cookie max-age (7 days). | Copied cookies stay valid longer than intended. | Call `store.MaxAge(...)` after setting options. |
 
 ### 12.2 Technical debt
 
 | ID | Item | Consequence | Suggested remedy |
 |---|---|---|---|
-| TD-01 | No automated tests or CI. | Regressions (like D-2) are found manually. | Unit tests for `expandOccurrences`, `IsMuted`, `slugify`, `validPassword`, config parsing; HTTP tests with `httptest`; integration tests against Postgres (testcontainers); `go test -race`, `go vet`, `staticcheck` in CI. |
+| TD-01 | Few automated tests (`clientIP`, event form, live payload, request grouping) and no CI. | Regressions (like D-2) are found manually. | Unit tests for `expandOccurrences`, `IsMuted`, `slugify`, `validPassword`, config parsing; HTTP tests with `httptest`; integration tests against Postgres (testcontainers); `go test -race`, `go vet`, `staticcheck` in CI. |
 | TD-02 | Global `LoadUser` runs for `/clock` (every second per tab) and `/static/*`; `view()` computes an unread count no template uses. | ~1 DB query per second per open tab; extra query per page. | Render the clock client-side (sync once) or exempt `/clock` and `/static` from `LoadUser`; drop `Unread` from `view()`. |
 | TD-03 | No graceful shutdown. | Redeploys cut in-flight requests and SSE streams abruptly. | Handle `SIGTERM`, call `srv.Shutdown(ctx)` with a timeout, close the pool. |
 | TD-04 | No migration versioning. | Future `ALTER`s are risky. | Adopt goose or golang-migrate with a `schema_migrations` table. |
@@ -1513,7 +1576,7 @@ flowchart LR
 | TD-07 | Multi-statement operations are not transactional (org + admin creation, group + members). | Partial writes possible under races or failures. | Wrap in `pool.BeginTx`. |
 | TD-08 | N+1 queries: groups page loads members per group; fan-out reads mute prefs per recipient. | Slower pages at larger scale. | Batch queries (`= ANY($1)`), join mute prefs in `GroupRecipients`. |
 | TD-09 | No server-side length limits on text inputs; no `http.MaxBytesReader`. | Oversized rows, abuse. | Validate lengths; add `CHECK` constraints; cap request bodies. |
-| TD-10 | Unused code and columns (`RenderPartial`, `UserInGroup`, `BaseURL`, `ends_at`, `billing_status`, `organizations.allowed_cidrs`). | Confusion about what is implemented. | Implement or remove when the related features land. |
+| TD-10 | Unused code and columns (`RenderPartial`, `BaseURL`, `ends_at`, `billing_status`, `organizations.allowed_cidrs`). | Confusion about what is implemented. | Implement or remove when the related features land. |
 | TD-11 | Errors frequently ignored with `_ =`. | Silent failures. | Log at minimum; surface to users where actionable. |
 | TD-12 | Local Tailwind build depends on a manually downloaded binary. | Onboarding friction. | Document or script the download per platform. |
 
@@ -1530,14 +1593,14 @@ flowchart LR
 | R-07 | Staff record clinical details in free text (HIPAA-type exposure). | Medium | High | Policy, UI hint, training, retention limits. |
 | R-08 | Facilities in different timezones on one deployment see wrong local times. | Medium (with self-serve signup) | Medium | Per-organization timezone column used by `tfmt`, clock and email. |
 | R-09 | Spam organizations via open signup. | Medium | Low-Medium | `SIGNUP_OPEN=false`; CAPTCHA; email verification; billing gate. |
-| R-10 | Notification expectation gap: users expect reminders when events happen, but notifications are sent only at creation. | High | Medium | Reminder scheduler (see roadmap). |
+| R-10 | Notification expectation gap: users expect reminders when events happen, but notifications are sent only when an event is created, edited or deleted. | High | Medium | Reminder scheduler (see roadmap). |
 | R-11 | Single maintainer (bus factor 1). | — | High | This document, tests, runbook. |
 
 ### 12.4 Roadmap
 
 **Now — correctness and security hardening**
 
-1. ~~Fix D-1 (Compose `SIGNUP_OPEN`)~~ (done), D-2 (calendar flash/error) and D-3 (session max-age).
+1. ~~Fix D-1 (Compose `SIGNUP_OPEN`) and D-2 (calendar flash/error)~~ (done), and D-3 (session max-age).
 2. ~~Trusted-proxy client IP handling (S-01); stop publishing 3002 publicly.~~ Done.
 3. CSRF tokens (S-02), login/signup rate limiting (S-03), security headers (S-11).
 4. Sanitize email headers (S-04).
@@ -1547,7 +1610,7 @@ flowchart LR
 **Next — product completeness and engineering foundations**
 
 1. Event reminders: a background scheduler that notifies groups shortly before an event/occurrence starts (fulfils the "notify of upcoming events" expectation, R-10).
-2. Recurrence improvements: end dates, editing events, skipping/modifying single occurrences.
+2. Recurrence improvements: end dates, skipping/modifying single occurrences.
 3. Invite links, email verification and password reset (S-13).
 4. Per-organization timezone (R-08) and per-organization allowlist (use the existing column).
 5. Tests and CI (TD-01), versioned migrations (TD-04), graceful shutdown (TD-03), structured logging and health endpoints (TD-05), audit log (TD-06).
@@ -1718,7 +1781,7 @@ make css-watch      # optional: recompile CSS on template changes
 | GET | `/profile` | authenticated | `Profile` | `flash` | 200 `profile` | 303 → `/login` |
 | POST | `/profile/password` | authenticated | `ChangePassword` | `current`, `new` | 303 → `/profile?flash=…` | 400 |
 | POST | `/profile/delete` | authenticated | `DeleteAccount` | `password` | 303 → `LOGOUT_URL` | 401 wrong password, 409 last admin, 500 |
-| GET | `/calendar` | authenticated | `Calendar` | `group`, `y`, `m` | 200 `calendar` | 303 → `/login` |
+| GET | `/calendar` | authenticated | `Calendar` | `group` (id or `facility`), `y`, `m`, `flash`, `error` | 200 `calendar` | 303 → `/login` |
 | GET | `/sse` | authenticated | `Events` | — | 200 `text/event-stream` | 500 if streaming unsupported |
 | GET | `/notifications` | authenticated | `Notifications` | `flash` | 200 `notifications` | 303 → `/login` |
 | GET | `/notifications/count` | authenticated | `NotifCount` | — | 200 badge fragment | 303 → `/login` |
@@ -1726,9 +1789,16 @@ make css-watch      # optional: recompile CSS on template changes
 | POST | `/notifications/mute` | authenticated | `SetMutes` | `mute` (repeated: `all`, `therapy`, `activity`, `appointment`, `group:<id>`) | 303 → `/notifications?flash=…` | — |
 | GET | `/groups` | admin, staff | `Groups` | `flash`, `error` | 200 `groups` | 403 |
 | POST | `/groups` | admin, staff | `CreateGroup` | `name`, `patient_id`, `family_emails` | 303 → `/groups?flash=…` | 303 with `error` |
+| POST | `/groups/update` | admin, staff | `UpdateGroup` | `group_id`, `name`, `patient_id`, `family_emails` (added) | 303 → `/groups?flash=…` | 303 with `error` |
+| POST | `/groups/members/remove` | admin, staff | `RemoveMember` | `group_id`, `user_id` | 303 → `/groups?flash=…` | 303 with `error` |
 | POST | `/groups/delete` | admin, staff | `DeleteGroup` | `group_id` | 303 → `/groups?flash=…` | 303 with `error` |
-| POST | `/events` | admin, staff | `CreateEvent` | `group_id`, `title`, `category`, `description`, `when` (`now`/`scheduled`), `datetime` (`YYYY-MM-DDTHH:MM`), `recurrence` (`none`/`weekly`) | 303 → `/calendar?group=…&flash=…` | 404 group, 303 with `error` |
-| POST | `/events/delete` | admin, staff | `DeleteEvent` | `event_id`, `group_id` | 303 → `/calendar?group=…&flash=…` | 303 with `error` |
+| POST | `/events` | admin, staff | `CreateEvent` | `group_id` (id or `facility`), `title`, `category`, `description`, `when` (`now`/`scheduled`), `datetime` (`YYYY-MM-DDTHH:MM`), `recurrence` (`none`/`weekly`) | 303 → `/calendar?group=…&flash=…` | 404 group, 303 with `error` |
+| GET | `/events/edit` | admin, staff | `EditEventForm` | `event_id`, `error` | 200 `event_edit` | 303 → `/calendar?error=…` |
+| POST | `/events/update` | admin, staff | `UpdateEvent` | `event_id`, `title`, `category`, `description`, `datetime`, `recurrence` | 303 → `/calendar?group=…&flash=…` | 303 → `/events/edit` with `error` |
+| POST | `/events/delete` | admin, staff | `DeleteEvent` | `event_id` | 303 → `/calendar?group=…&flash=…` | 303 with `error` |
+| GET | `/requests` | admin, family | `Requests` | `flash`, `error` | 200 `requests` | 403 |
+| POST | `/requests` | family | `CreateRequest` | `title`, `details`, `group_id` (optional) | 303 → `/requests?flash=…` | 403, 303 with `error` |
+| POST | `/requests/decide` | admin | `DecideRequest` | `request_id`, `decision` (`approved`/`declined`), `note` | 303 → `/requests?flash=…` | 403, 303 with `error` |
 | GET | `/admin` | admin | `Admin` | `flash`, `error` | 200 `admin` | 403 |
 | POST | `/admin/staff` | admin | `CreateStaff` | `name`, `email`, `password` | 303 → `/admin?flash=…` | 400, 500 |
 | POST | `/admin/role` | admin | `SetRole` | `user_id`, `role` (`admin`/`staff`) | 303 → `/admin?flash=…` | 303 with `error` |
@@ -1758,33 +1828,38 @@ make css-watch      # optional: recompile CSS on template changes
 
 | Path | LOC | Purpose |
 |---|---|---|
-| `cmd/server/main.go` | 117 | Composition root, routes, HTTP server. |
+| `cmd/server/main.go` | 129 | Composition root, routes, HTTP server. |
 | `internal/config/config.go` | 120 | Environment configuration and IP allowlist. |
 | `internal/db/db.go` | 61 | Connection pool and embedded migration runner. |
-| `internal/db/migrations/0001_init.sql` | 75 | Complete schema. |
-| `internal/models/models.go` | 58 | Entity structs. |
+| `internal/db/migrations/0001_init.sql` | 75 | Base schema. |
+| `internal/db/migrations/0002_notification_details.sql` | 2 | Details on notifications. |
+| `internal/db/migrations/0003_facility_events.sql` | 3 | Events without a group. |
+| `internal/db/migrations/0004_requests.sql` | 16 | Family requests. |
+| `internal/models/models.go` | 100 | Entity structs. |
 | `internal/models/store.go` | 169 | Organizations and users. |
-| `internal/models/store_groups.go` | 158 | Groups, membership, recipients. |
-| `internal/models/store_events.go` | 72 | Events. |
+| `internal/models/store_groups.go` | 194 | Groups, membership, recipients. |
+| `internal/models/store_events.go` | 102 | Events. |
+| `internal/models/store_requests.go` | 75 | Family requests. |
 | `internal/models/store_notifications.go` | 108 | Notifications, mute preferences, `IsMuted`. |
 | `internal/auth/auth.go` | 120 | Sessions, bcrypt, middleware. |
 | `internal/realtime/hub.go` | 83 | SSE hub. |
 | `internal/email/email.go` | 60 | SMTP sender. |
-| `internal/handlers/handlers.go` | 406 | Onboarding, auth, dashboard, admin users, profile, clock, SSE. |
+| `internal/handlers/handlers.go` | 409 | Onboarding, auth, dashboard, admin users, profile, clock, SSE. |
 | `internal/handlers/admin.go` | 66 | Role change, organization deletion. |
-| `internal/handlers/groups.go` | 105 | Group management. |
-| `internal/handlers/calendar.go` | 227 | Calendar, events, recurrence expansion. |
-| `internal/handlers/notify.go` | 105 | Notification fan-out and email body. |
+| `internal/handlers/groups.go` | 163 | Group management. |
+| `internal/handlers/calendar.go` | 333 | Calendar, events, recurrence expansion. |
+| `internal/handlers/notify.go` | 155 | Notification fan-out and email body. |
 | `internal/handlers/notifications_handlers.go` | 93 | Feed, badge, mute settings. |
+| `internal/handlers/requests.go` | 165 | Family requests and decisions. |
 | `internal/handlers/util.go` | 20 | `slugify`, `urlEncode`. |
 | `web/render.go` | 109 | Template renderer and embedded assets. |
-| `web/templates/*.html` (11 files) | 740 | Pages and layout. |
+| `web/templates/*.html` (13 files) | 992 | Pages and layout. |
 | `web/static/css/input.css` | 37 | Tailwind source, components, print rules. |
 | `web/static/js/htmx.min.js` | — | HTMX 1.9.12 (vendored, 48 KB). |
 | `web/static/favicon.ico` | — | Favicon. |
 | `tailwind.theralert.config.js` | — | Tailwind configuration. |
 | `Dockerfile`, `docker-compose.yml`, `Makefile`, `.env.example` | — | Build and deployment. |
-| **Total (Go, SQL, HTML, CSS)** | **3,109** | Go: 2,257 · SQL: 75 · HTML: 740 · CSS: 37 |
+| **Total (Go, SQL, HTML, CSS)** | **3,959** | Go: 2,834 · SQL: 96 · HTML: 992 · CSS: 37 |
 
 ## Appendix D — Third-party components
 
